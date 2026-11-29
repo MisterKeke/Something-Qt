@@ -53,85 +53,110 @@ AutomationRepository::AutomationRepository(QSqlDatabase &database)
 
 RepositoryResult<QVector<AutomationRule>> AutomationRepository::rules() const
 {
-    Q_ASSERT(QThread::currentThread() == m_database.driver()->thread());
-    QSqlQuery query(m_database);
-    if (!query.exec(QStringLiteral("SELECT id FROM automation_rules ORDER BY updated_at_utc DESC, name COLLATE NOCASE")))
-        return failure<QVector<AutomationRule>>(query);
-    QVector<AutomationRule> values;
-    while (query.next()) {
-        const auto loaded = loadRule(query.value(0).toString());
-        if (!loaded.succeeded()) return failure<QVector<AutomationRule>>(loaded.error.category());
-        values.push_back(loaded.value);
-    }
-    RepositoryResult<QVector<AutomationRule>> result;
-    result.value = std::move(values);
-    return result;
+    return loadRules({});
 }
 
 RepositoryResult<AutomationRule> AutomationRepository::loadRule(const QString &ruleId) const
 {
+    if (ruleId.isEmpty()) return failure<AutomationRule>(domain::ErrorCategory::NotFound);
+    auto loaded = loadRules(ruleId);
+    if (!loaded.succeeded()) return failure<AutomationRule>(loaded.error.category());
+    if (loaded.value.isEmpty()) return failure<AutomationRule>(domain::ErrorCategory::NotFound);
+    RepositoryResult<AutomationRule> result;
+    result.value = std::move(loaded.value.front());
+    return result;
+}
+
+RepositoryResult<QVector<AutomationRule>> AutomationRepository::loadRules(const QString &ruleId) const
+{
     Q_ASSERT(QThread::currentThread() == m_database.driver()->thread());
-    QSqlQuery query(m_database);
-    query.prepare(QStringLiteral(
+    const bool singleRule = !ruleId.isEmpty();
+    QSqlQuery headers(m_database);
+    // The visible result includes skipped executions. Cooldown uses the last non-skipped request.
+    headers.prepare(QStringLiteral(
+        "WITH summaries AS (SELECT rule_id, MAX(rowid) AS latest, "
+        "MAX(CASE WHEN status<>'skipped' THEN rowid END) AS attempted "
+        "FROM automation_executions WHERE ")
+        + (singleRule ? QStringLiteral("rule_id=?") : QStringLiteral("rule_id IS NOT NULL"))
+        + QStringLiteral(
+        " GROUP BY rule_id) "
         "SELECT r.id,COALESCE(r.source_task_id,0),r.name,r.description,r.trigger_type,r.trigger_config_json,r.enabled,"
         "r.cooldown_seconds,r.revision,r.created_at_utc,r.updated_at_utc,"
-        "COALESCE((SELECT requested_at_utc FROM automation_executions e WHERE e.rule_id=r.id "
-        "AND e.status<>'skipped' "
-        "ORDER BY e.rowid DESC LIMIT 1),''),COALESCE((SELECT COALESCE(finished_at_utc,requested_at_utc) "
-        "FROM automation_executions e WHERE e.rule_id=r.id "
-        "ORDER BY e.rowid DESC LIMIT 1),''),COALESCE((SELECT status FROM automation_executions e "
-        "WHERE e.rule_id=r.id ORDER BY e.rowid DESC LIMIT 1),''),COALESCE((SELECT error_message "
-        "FROM automation_executions e WHERE e.rule_id=r.id ORDER BY e.rowid DESC LIMIT 1),'') "
-        "FROM automation_rules r WHERE r.id=?"));
-    query.addBindValue(ruleId);
-    if (!query.exec()) return failure<AutomationRule>(query);
-    if (!query.next()) return failure<AutomationRule>(domain::ErrorCategory::NotFound);
-    AutomationRule rule;
-    rule.id = query.value(0).toString();
-    rule.sourceTaskId = query.value(1).toLongLong();
-    rule.name = query.value(2).toString();
-    rule.description = query.value(3).toString();
-    rule.triggerType = query.value(4).toString();
-    rule.triggerConfig = jsonMap(query.value(5).toString());
-    rule.enabled = query.value(6).toBool();
-    rule.cooldownSeconds = query.value(7).toInt();
-    rule.revision = query.value(8).toLongLong();
-    rule.createdAtUtc = query.value(9).toString();
-    rule.updatedAtUtc = query.value(10).toString();
-    rule.lastExecutionRequestedAtUtc = query.value(11).toString();
-    rule.lastExecutionAtUtc = query.value(12).toString();
-    rule.lastExecutionStatus = query.value(13).toString();
-    rule.lastExecutionError = query.value(14).toString();
+        "COALESCE(attempt.requested_at_utc,''),COALESCE(latest.finished_at_utc,latest.requested_at_utc,''),"
+        "COALESCE(latest.status,''),COALESCE(latest.error_message,'') "
+        "FROM automation_rules r LEFT JOIN summaries s ON s.rule_id=r.id "
+        "LEFT JOIN automation_executions latest ON latest.rowid=s.latest "
+        "LEFT JOIN automation_executions attempt ON attempt.rowid=s.attempted")
+        + (singleRule ? QStringLiteral(" WHERE r.id=?")
+                      : QStringLiteral(" ORDER BY r.updated_at_utc DESC, r.name COLLATE NOCASE")));
+    if (singleRule) {
+        headers.addBindValue(ruleId);
+        headers.addBindValue(ruleId);
+    }
+    if (!headers.exec()) return failure<QVector<AutomationRule>>(headers);
+    RepositoryResult<QVector<AutomationRule>> result;
+    QHash<QString, qsizetype> ruleIndexes;
+    while (headers.next()) {
+        AutomationRule rule;
+        rule.id = headers.value(0).toString();
+        rule.sourceTaskId = headers.value(1).toLongLong();
+        rule.name = headers.value(2).toString();
+        rule.description = headers.value(3).toString();
+        rule.triggerType = headers.value(4).toString();
+        rule.triggerConfig = jsonMap(headers.value(5).toString());
+        rule.enabled = headers.value(6).toBool();
+        rule.cooldownSeconds = headers.value(7).toInt();
+        rule.revision = headers.value(8).toLongLong();
+        rule.createdAtUtc = headers.value(9).toString();
+        rule.updatedAtUtc = headers.value(10).toString();
+        rule.lastExecutionRequestedAtUtc = headers.value(11).toString();
+        rule.lastExecutionAtUtc = headers.value(12).toString();
+        rule.lastExecutionStatus = headers.value(13).toString();
+        rule.lastExecutionError = headers.value(14).toString();
+        ruleIndexes.insert(rule.id, result.value.size());
+        result.value.push_back(std::move(rule));
+    }
+    if (headers.lastError().isValid()) return failure<QVector<AutomationRule>>(headers);
+    headers.finish();
+    if (result.value.isEmpty()) return result;
 
+    const QString childFilter = singleRule ? QStringLiteral(" WHERE rule_id=?") : QString{};
     QSqlQuery conditions(m_database);
     conditions.prepare(QStringLiteral(
-        "SELECT condition_type,operand,operator FROM automation_conditions WHERE rule_id=? ORDER BY position"));
-    conditions.addBindValue(ruleId);
-    if (!conditions.exec()) return failure<AutomationRule>(conditions);
-    while (conditions.next())
-        rule.conditions.push_back({conditions.value(0).toString(), conditions.value(1).toString(),
-                                   conditions.value(2).toString()});
+        "SELECT rule_id,condition_type,operand,operator FROM automation_conditions")
+        + childFilter + QStringLiteral(" ORDER BY rule_id, position"));
+    if (singleRule) conditions.addBindValue(ruleId);
+    if (!conditions.exec()) return failure<QVector<AutomationRule>>(conditions);
+    while (conditions.next()) {
+        const auto index = ruleIndexes.constFind(conditions.value(0).toString());
+        if (index != ruleIndexes.cend())
+            result.value[*index].conditions.push_back({conditions.value(1).toString(),
+                conditions.value(2).toString(), conditions.value(3).toString()});
+    }
+    if (conditions.lastError().isValid()) return failure<QVector<AutomationRule>>(conditions);
+    conditions.finish();
 
     QSqlQuery actions(m_database);
     actions.prepare(QStringLiteral(
-        "SELECT action_id,action_type,target_id,url,message,delay_ms,execution_order,enabled "
-        "FROM automation_actions WHERE rule_id=? ORDER BY execution_order"));
-    actions.addBindValue(ruleId);
-    if (!actions.exec()) return failure<AutomationRule>(actions);
+        "SELECT rule_id,action_id,action_type,target_id,url,message,delay_ms,execution_order,enabled "
+        "FROM automation_actions") + childFilter + QStringLiteral(" ORDER BY rule_id, execution_order"));
+    if (singleRule) actions.addBindValue(ruleId);
+    if (!actions.exec()) return failure<QVector<AutomationRule>>(actions);
     while (actions.next()) {
+        const auto index = ruleIndexes.constFind(actions.value(0).toString());
+        if (index == ruleIndexes.cend()) continue;
         AutomationAction action;
-        action.id = actions.value(0).toString();
-        action.type = actions.value(1).toString();
-        action.targetId = actions.value(2).toLongLong();
-        action.url = actions.value(3).toString();
-        action.message = actions.value(4).toString();
-        action.delayMs = actions.value(5).toInt();
-        action.order = actions.value(6).toInt();
-        action.enabled = actions.value(7).toBool();
-        rule.actions.push_back(std::move(action));
+        action.id = actions.value(1).toString();
+        action.type = actions.value(2).toString();
+        action.targetId = actions.value(3).toLongLong();
+        action.url = actions.value(4).toString();
+        action.message = actions.value(5).toString();
+        action.delayMs = actions.value(6).toInt();
+        action.order = actions.value(7).toInt();
+        action.enabled = actions.value(8).toBool();
+        result.value[*index].actions.push_back(std::move(action));
     }
-    RepositoryResult<AutomationRule> result;
-    result.value = std::move(rule);
+    if (actions.lastError().isValid()) return failure<QVector<AutomationRule>>(actions);
     return result;
 }
 
@@ -236,6 +261,32 @@ RepositoryResult<void> AutomationRepository::removeRule(const QString &ruleId)
     if (!query.exec()) return failure<void>(query);
     if (query.numRowsAffected() == 0) return failure<void>(domain::ErrorCategory::NotFound);
     return {};
+}
+
+RepositoryResult<QHash<QString, QStringList>> AutomationRepository::claimedOverdueRules(
+    const QStringList &eventIds) const
+{
+    Q_ASSERT(QThread::currentThread() == m_database.driver()->thread());
+    using ClaimsByEvent = QHash<QString, QStringList>;
+    if (eventIds.isEmpty()) return {};
+    if (eventIds.size() > TaskRepository::OverdueAutomationBatchSize)
+        return failure<ClaimsByEvent>(domain::ErrorCategory::Validation);
+
+    const QStringList placeholders(eventIds.size(), QStringLiteral("?"));
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral(
+        "SELECT c.event_id,c.rule_id FROM automation_rules r "
+        "JOIN automation_execution_claims c ON c.rule_id=r.id "
+        "WHERE r.trigger_type='task.overdue' AND r.enabled=1 AND c.event_id IN (%1)")
+        .arg(placeholders.join(QLatin1Char(','))));
+    for (const QString &id : eventIds) query.addBindValue(id);
+    if (!query.exec()) return failure<ClaimsByEvent>(query);
+
+    RepositoryResult<ClaimsByEvent> result;
+    while (query.next())
+        result.value[query.value(0).toString()].push_back(query.value(1).toString());
+    if (query.lastError().isValid()) return failure<ClaimsByEvent>(query);
+    return result;
 }
 
 RepositoryResult<bool> AutomationRepository::insertExecution(

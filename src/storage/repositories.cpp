@@ -29,6 +29,7 @@
 #include <optional>
 #include <functional>
 #include <initializer_list>
+#include <string>
 #include <utility>
 
 namespace something::storage {
@@ -811,6 +812,46 @@ RepositoryResult<QVector<Task>> TaskRepository::list(const TaskFilter &requested
         if (!item.succeeded()) return failure<QVector<Task>>(item.error.category());
         result.value.push_back(item.value);
     }
+    return result;
+}
+
+RepositoryResult<QVector<OverdueAutomationTask>> TaskRepository::overdueForAutomation(
+    const QString &afterDueDate, qint64 afterId, int limit) const
+{
+    Q_ASSERT(QThread::currentThread() == m_database.driver()->thread());
+    if (limit < 1 || limit > OverdueAutomationBatchSize
+        || (afterDueDate.isEmpty() ? afterId != 0 : afterId <= 0))
+        return failure<QVector<OverdueAutomationTask>>(domain::ErrorCategory::Validation);
+
+    const bool hasCursor = !afterDueDate.isEmpty();
+    QSqlQuery query(m_database);
+    // Limit tasks before expanding their tags so no page can split a task's tags.
+    query.prepare(QStringLiteral(
+        "WITH overdue AS (SELECT id,title,due_date,priority FROM tasks "
+        "WHERE is_completed=0 AND due_date<date('now','localtime')")
+        + (hasCursor ? QStringLiteral(" AND (due_date,id)>(?,?)") : QString{})
+        + QStringLiteral(
+        " ORDER BY due_date,id LIMIT ?) "
+        "SELECT o.id,o.title,o.due_date,o.priority,g.name FROM overdue o "
+        "LEFT JOIN task_tags x ON x.task_id=o.id LEFT JOIN tags g ON g.id=x.tag_id "
+        "ORDER BY o.due_date,o.id,g.name_normalized,g.id"));
+    if (hasCursor) {
+        query.addBindValue(afterDueDate);
+        query.addBindValue(afterId);
+    }
+    query.addBindValue(limit);
+    if (!query.exec()) return failure<QVector<OverdueAutomationTask>>(queryFailure(query));
+
+    RepositoryResult<QVector<OverdueAutomationTask>> result;
+    while (query.next()) {
+        const qint64 id = query.value(0).toLongLong();
+        if (result.value.isEmpty() || result.value.back().id != id)
+            result.value.push_back({id, query.value(1).toString(), query.value(2).toString(),
+                                    query.value(3).toString(), {}});
+        if (!query.isNull(4)) result.value.back().tags.push_back(query.value(4).toString());
+    }
+    if (query.lastError().isValid())
+        return failure<QVector<OverdueAutomationTask>>(queryFailure(query));
     return result;
 }
 
@@ -4810,7 +4851,7 @@ RepositoryResult<void> SteamRepository::applyRefreshBatch(
             if (safeError.isEmpty()) safeError = QStringLiteral("Price could not be refreshed.");
             const auto points = safeError.toUcs4();
             if (points.size() > 1000)
-                safeError = QString::fromUcs4(points.constData(), 1000);
+                safeError = QString::fromStdU32String(std::u32string(points.cbegin(), points.cbegin() + 1000));
             failedUpdate.bindValue(0, update.attemptedAt);
             failedUpdate.bindValue(1, safeError);
             failedUpdate.bindValue(2, update.attemptedAt);

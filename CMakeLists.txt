@@ -13,7 +13,7 @@ set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS
+find_package(Qt6 6.5 QUIET REQUIRED COMPONENTS
     Core
     Gui
     Widgets
@@ -45,6 +45,7 @@ FetchContent_Declare(lexbor
     GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(lexbor)
+include(tools/lexbor-select-fix.cmake)
 # Build the linked static target, but omit the dependency's SDK install rules
 # from the application package. Runtime notices are installed explicitly below.
 set_property(DIRECTORY "${lexbor_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_ALL TRUE)
@@ -53,6 +54,9 @@ set_property(DIRECTORY "${lexbor_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_ALL TRUE)
 # build's built-in handlers and deployed image-format plugins.
 
 qt_standard_project_setup(REQUIRES 6.5)
+if(Qt6_VERSION VERSION_GREATER_EQUAL 6.8)
+    qt_policy(SET QTP0004 NEW)
+endif()
 
 # QML consumers import Something.App explicitly for Theme. Relative directory
 # imports cannot see this singleton on the Qt 6.5 floor (before QTP0004).
@@ -285,6 +289,8 @@ target_link_libraries(SomethingQt PRIVATE
 if(TARGET Qt6::Positioning)
     target_link_libraries(SomethingQt PRIVATE Qt6::Positioning)
     target_compile_definitions(SomethingQt PRIVATE SOMETHING_QT_HAS_POSITIONING=1)
+else()
+    message(STATUS "Qt Positioning unavailable. Weather city selection is available.")
 endif()
 
 if(WIN32)

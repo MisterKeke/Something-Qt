@@ -25,9 +25,6 @@
 namespace something::platform {
 namespace {
 
-constexpr int MaximumResults = 2000;
-constexpr int MaximumPageSize = 500;
-
 bool isSafeRelativeComponent(const QString &part)
 {
     if (part.isEmpty() || part == QStringLiteral(".") || part == QStringLiteral(".."))
@@ -277,16 +274,12 @@ QString NativeFileExplorerPlatform::resolveContainedPath(const QString &canonica
     return canonical;
 }
 
-FileExplorerListing NativeFileExplorerPlatform::listDirectory(
+FileExplorerSnapshot NativeFileExplorerPlatform::scanDirectory(
     const QString &canonicalRoot, const QString &rootLabel,
-    const QString &relativePath, const QString &query, int offset, int limit,
+    const QString &relativePath, const QString &query,
     const application::CancellationToken &cancellation) const
 {
-    FileExplorerListing listing;
-    if (offset < 0 || offset >= MaximumResults || limit <= 0 || limit > MaximumPageSize) {
-        listing.errorCode = QStringLiteral("invalid-page");
-        return listing;
-    }
+    FileExplorerSnapshot listing;
     if (query.toUcs4().size() > 255) {
         listing.errorCode = QStringLiteral("invalid-query");
         return listing;
@@ -358,8 +351,8 @@ FileExplorerListing NativeFileExplorerPlatform::listDirectory(
         entry.canOpen = !unsafe && !directoryEntry && info.isFile();
         entry.canRecycle = entry.canOpen;
         ++matchedCount;
-        firstEntries.insert(entry);
-        if (firstEntries.size() > MaximumResults + 1)
+        firstEntries.insert(std::move(entry));
+        if (firstEntries.size() > FileExplorerSnapshot::MaximumEntries)
             firstEntries.erase(std::prev(firstEntries.end()));
     }
     if (cancellation.isCancellationRequested()) {
@@ -367,16 +360,10 @@ FileExplorerListing NativeFileExplorerPlatform::listDirectory(
         return listing;
     }
 
-    listing.truncated = matchedCount > MaximumResults;
-    listing.hasMore = offset + limit < std::min<quint64>(matchedCount, MaximumResults);
-    listing.entries.reserve(std::min<qsizetype>(limit,
-        std::max<qsizetype>(0, static_cast<qsizetype>(firstEntries.size()) - offset)));
-    int index = 0;
-    for (const FileExplorerEntry &entry : firstEntries) {
-        if (index >= offset && listing.entries.size() < limit && index < MaximumResults)
-            listing.entries.push_back(entry);
-        ++index;
-    }
+    listing.truncated = matchedCount > FileExplorerSnapshot::MaximumEntries;
+    listing.entries.reserve(static_cast<qsizetype>(firstEntries.size()));
+    for (const FileExplorerEntry &entry : firstEntries)
+        listing.entries.push_back(entry);
     return listing;
 }
 

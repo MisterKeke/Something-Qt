@@ -242,9 +242,9 @@ void ApplicationUsageFeatureTest::exclusionsConfigurationRecoveryAndHistoryDelet
     recovered.finish();
 
     const QDate expiredDay = QDate::currentDate().addDays(-400);
-    const QString oldStart = QDateTime(expiredDay, QTime(10, 0), Qt::LocalTime)
+    const QString oldStart = QDateTime(expiredDay, QTime(10, 0))
         .toUTC().toString(Qt::ISODateWithMs);
-    const QString oldEnd = QDateTime(expiredDay, QTime(10, 1), Qt::LocalTime)
+    const QString oldEnd = QDateTime(expiredDay, QTime(10, 1))
         .toUTC().toString(Qt::ISODateWithMs);
     storage::ApplicationUsageCheckpoint expired;
     const QString expiredApplication = QStringLiteral("path:c:/apps/expired.exe");

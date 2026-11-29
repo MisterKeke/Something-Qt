@@ -50,7 +50,7 @@ public:
     bool loading() const noexcept { return m_loading || (!m_placesLoaded && m_placesOperation != 0); }
     bool addingRoot() const noexcept { return m_addingRoot; }
     bool actionBusy() const noexcept { return m_actionBusy; }
-    bool hasMore() const noexcept { return m_hasMore; }
+    bool hasMore() const noexcept { return bool(m_listingSnapshot); }
     bool truncated() const noexcept { return m_truncated; }
     bool canGoBack() const noexcept { return m_historyIndex > 0; }
     bool canGoForward() const noexcept { return m_historyIndex >= 0 && m_historyIndex + 1 < m_history.size(); }
@@ -89,7 +89,6 @@ private:
         QString rootId;
         QString relativePath;
         QString query;
-        int offset{0};
         int historyIndex{-1};
         HistoryMode historyMode{HistoryMode::None};
         bool append{false};
@@ -125,6 +124,7 @@ private:
     QTimer m_queryTimer;
     QVariantList m_places;
     QVariantList m_breadcrumbs;
+    services::FileExplorerSnapshotPtr m_listingSnapshot;
     QVector<Location> m_history;
     int m_historyIndex{-1};
     Location m_deferredLocation;
@@ -145,7 +145,6 @@ private:
     bool m_loading{false};
     bool m_addingRoot{false};
     bool m_actionBusy{false};
-    bool m_hasMore{false};
     bool m_truncated{false};
     bool m_hasDeferredNavigation{false};
 };

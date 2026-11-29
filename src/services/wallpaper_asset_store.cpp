@@ -8,6 +8,8 @@
 #include <QRegularExpression>
 #include <QUuid>
 
+#include <string>
+
 namespace something::services {
 namespace {
 
@@ -39,7 +41,7 @@ QString cleanDisplayName(const QString &sourcePath)
     if (name.isEmpty()) name = QStringLiteral("Uploaded wallpaper");
     const QList<uint> codePoints = name.toUcs4();
     if (codePoints.size() <= 120) return name;
-    return QString::fromUcs4(codePoints.constData(), 120);
+    return QString::fromStdU32String(std::u32string(codePoints.cbegin(), codePoints.cbegin() + 120));
 }
 
 bool validGeneratedId(const QString &id)

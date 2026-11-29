@@ -24,6 +24,8 @@ private slots:
     void taskAggregateUpdateIsAtomicAndRevisionChecked();
     void taskAutomationPersistsWithTaskAndDeduplicatesExecutionHistory();
     void automationRulesPersistRevisionsExecutionAndRetainedHistory();
+    void bulkAutomationRulesMatchSingleRuleReads();
+    void overdueTaskPagesSurviveTaskChanges();
     void phaseFiveAutomationAndHistorySurviveGlobalEngineMigration();
     void scheduleBatchRejectsStaleTaskScheduleAndPreferenceRevisionsAtomically();
     void taskSearchFiltersPagesAndOmittedMetadata();
@@ -346,6 +348,206 @@ void StorageRepositoryTest::automationRulesPersistRevisionsExecutionAndRetainedH
         oldEvent, QStringLiteral("2026-11-02T00:00:00.000Z"));
     QVERIFY(replay.succeeded());
     QVERIFY(!replay.value);
+
+    database.close();
+    database = QSqlDatabase();
+    QSqlDatabase::removeDatabase(connectionName);
+}
+
+void StorageRepositoryTest::bulkAutomationRulesMatchSingleRuleReads()
+{
+    QString connectionName;
+    QSqlDatabase database;
+    QVERIFY(openTestDatabase(&database, &connectionName));
+    storage::StorageRepositories repositories(database);
+
+    domain::AutomationRule rule;
+    rule.id = QStringLiteral("multiple-children");
+    rule.name = QStringLiteral("Zulu rule");
+    rule.triggerType = QStringLiteral("task.overdue");
+    rule.triggerConfig = {{QStringLiteral("priority"), QStringLiteral("high")}};
+    rule.cooldownSeconds = 60;
+    rule.conditions = {{QStringLiteral("task_priority"), QStringLiteral("high"), {}},
+                       {QStringLiteral("task_tag"), QStringLiteral("Work"), {}}};
+    domain::AutomationAction action;
+    action.type = QStringLiteral("show_notification");
+    action.message = QStringLiteral("Overdue: {task.title}");
+    rule.actions.push_back(action);
+    action.message = QStringLiteral("Second action");
+    action.delayMs = 5000;
+    action.enabled = false;
+    rule.actions.push_back(action);
+    const auto saved = repositories.automations.saveRule(rule, 0);
+    QVERIFY(saved.succeeded());
+
+    auto empty = rule;
+    empty.id = QStringLiteral("no-children");
+    empty.name = QStringLiteral("alpha rule");
+    empty.enabled = false;
+    empty.conditions.clear();
+    QVERIFY(repositories.automations.saveRule(empty, 0).succeeded());
+    // The schema can contain rules without children, including older or imported data.
+    {
+        QSqlQuery fixture(database);
+        QVERIFY(fixture.exec(QStringLiteral(
+            "DELETE FROM automation_actions WHERE rule_id='no-children'")));
+        QVERIFY(fixture.exec(QStringLiteral(
+            "UPDATE automation_rules SET updated_at_utc='2001-01-01T00:00:00.000Z'")));
+    }
+
+    storage::TaskInput task;
+    task.title = QStringLiteral("Managed task");
+    storage::TaskAutomationInput managed;
+    managed.configured = true;
+    managed.enabled = true;
+    managed.actionType = QStringLiteral("show_notification");
+    managed.notificationMessage = QStringLiteral("Done: {task.title}");
+    task.automation = managed;
+    const auto created = repositories.tasks.create(task);
+    QVERIFY(created.succeeded());
+
+    const QString attemptedAt = QStringLiteral("2026-11-01T12:00:00.000Z");
+    const QString skippedAt = QStringLiteral("2026-11-01T12:00:02.000Z");
+    const QString skippedFinishedAt = QStringLiteral("2026-11-01T12:00:03.000Z");
+    domain::AutomationEvent event;
+    event.id = QStringLiteral("task:overdue:42:2026-10-31");
+    event.type = rule.triggerType;
+    event.sourceModule = QStringLiteral("tasks");
+    event.sourceEntityId = QStringLiteral("42");
+    event.occurredAtUtc = QDateTime::fromString(attemptedAt, Qt::ISODateWithMs);
+    event.payload = {{QStringLiteral("task.id"), 42},
+                     {QStringLiteral("task.title"), QStringLiteral("Late task")}};
+    const auto attempted = repositories.automations.insertExecution(
+        QStringLiteral("attempted"), rule.id, rule.name, event, attemptedAt);
+    QVERIFY(attempted.succeeded() && attempted.value);
+    QVERIFY(repositories.automations.updateExecution(QStringLiteral("attempted"),
+        QStringLiteral("succeeded"), {}, attemptedAt, {}).succeeded());
+    event.id = QStringLiteral("task:overdue:42:2026-10-30");
+    const auto skipped = repositories.automations.insertExecution(
+        QStringLiteral("skipped"), rule.id, rule.name, event, skippedAt);
+    QVERIFY(skipped.succeeded() && skipped.value);
+    const QString skippedReason = QStringLiteral("Rule cooldown is active.");
+    QVERIFY(repositories.automations.updateExecution(QStringLiteral("skipped"),
+        QStringLiteral("skipped"), {}, skippedFinishedAt, skippedReason).succeeded());
+
+    const auto bulk = repositories.automations.rules();
+    QVERIFY(bulk.succeeded());
+    QCOMPARE(bulk.value.size(), 3);
+    QCOMPARE(bulk.value[0].sourceTaskId, created.value.id);
+    QCOMPARE(bulk.value[0].actions.size(), 1);
+    QCOMPARE(bulk.value[0].actions.front().message, managed.notificationMessage);
+    QCOMPARE(bulk.value[1].id, empty.id);
+    QVERIFY(!bulk.value[1].enabled);
+    QVERIFY(bulk.value[1].conditions.isEmpty());
+    QVERIFY(bulk.value[1].actions.isEmpty());
+    QVERIFY(bulk.value[1].lastExecutionStatus.isEmpty());
+    QCOMPARE(bulk.value[2].id, rule.id);
+    QCOMPARE(bulk.value[2].conditions.size(), 2);
+    QCOMPARE(bulk.value[2].conditions[0].type, rule.conditions[0].type);
+    QCOMPARE(bulk.value[2].conditions[1].type, rule.conditions[1].type);
+    QCOMPARE(bulk.value[2].actions.size(), 2);
+    QCOMPARE(bulk.value[2].actions[0].message, rule.actions[0].message);
+    QCOMPARE(bulk.value[2].actions[1].message, rule.actions[1].message);
+    QVERIFY(!bulk.value[2].actions[1].enabled);
+    QCOMPARE(bulk.value[2].lastExecutionRequestedAtUtc, attemptedAt);
+    QCOMPARE(bulk.value[2].lastExecutionAtUtc, skippedFinishedAt);
+    QCOMPARE(bulk.value[2].lastExecutionStatus, QStringLiteral("skipped"));
+    QCOMPARE(bulk.value[2].lastExecutionError, skippedReason);
+
+    for (const auto &row : bulk.value) {
+        const auto single = repositories.automations.loadRule(row.id);
+        QVERIFY(single.succeeded());
+        const auto &expected = single.value;
+        QCOMPARE(row.id, expected.id);
+        QCOMPARE(row.sourceTaskId, expected.sourceTaskId);
+        QCOMPARE(row.name, expected.name);
+        QCOMPARE(row.description, expected.description);
+        QCOMPARE(row.triggerType, expected.triggerType);
+        QCOMPARE(row.triggerConfig, expected.triggerConfig);
+        QCOMPARE(row.enabled, expected.enabled);
+        QCOMPARE(row.cooldownSeconds, expected.cooldownSeconds);
+        QCOMPARE(row.revision, expected.revision);
+        QCOMPARE(row.createdAtUtc, expected.createdAtUtc);
+        QCOMPARE(row.updatedAtUtc, expected.updatedAtUtc);
+        QCOMPARE(row.lastExecutionRequestedAtUtc, expected.lastExecutionRequestedAtUtc);
+        QCOMPARE(row.lastExecutionAtUtc, expected.lastExecutionAtUtc);
+        QCOMPARE(row.lastExecutionStatus, expected.lastExecutionStatus);
+        QCOMPARE(row.lastExecutionError, expected.lastExecutionError);
+        QCOMPARE(row.conditions.size(), expected.conditions.size());
+        for (qsizetype i = 0; i < row.conditions.size(); ++i) {
+            QCOMPARE(row.conditions[i].type, expected.conditions[i].type);
+            QCOMPARE(row.conditions[i].operand, expected.conditions[i].operand);
+            QCOMPARE(row.conditions[i].op, expected.conditions[i].op);
+        }
+        QCOMPARE(row.actions.size(), expected.actions.size());
+        for (qsizetype i = 0; i < row.actions.size(); ++i) {
+            QCOMPARE(row.actions[i].id, expected.actions[i].id);
+            QCOMPARE(row.actions[i].type, expected.actions[i].type);
+            QCOMPARE(row.actions[i].targetId, expected.actions[i].targetId);
+            QCOMPARE(row.actions[i].url, expected.actions[i].url);
+            QCOMPARE(row.actions[i].message, expected.actions[i].message);
+            QCOMPARE(row.actions[i].delayMs, expected.actions[i].delayMs);
+            QCOMPARE(row.actions[i].order, static_cast<int>(i));
+            QCOMPARE(row.actions[i].order, expected.actions[i].order);
+            QCOMPARE(row.actions[i].enabled, expected.actions[i].enabled);
+        }
+    }
+
+    database.close();
+    database = QSqlDatabase();
+    QSqlDatabase::removeDatabase(connectionName);
+}
+
+void StorageRepositoryTest::overdueTaskPagesSurviveTaskChanges()
+{
+    QString connectionName;
+    QSqlDatabase database;
+    QVERIFY(openTestDatabase(&database, &connectionName));
+    storage::StorageRepositories repositories(database);
+
+    storage::TaskInput input;
+    const QDate todayDate = QDate::currentDate();
+    input.title = QStringLiteral("Task with tags");
+    input.priority = QStringLiteral("high");
+    input.tags = QStringList{QStringLiteral("Zed"), QStringLiteral("Alpha")};
+    input.dueDate = todayDate.addDays(-2).toString(Qt::ISODate);
+    const auto first = repositories.tasks.create(input);
+    input.tags.reset();
+    const auto boundary = repositories.tasks.create(input);
+    const auto third = repositories.tasks.create(input);
+    input.dueDate = todayDate.addDays(-1).toString(Qt::ISODate);
+    const auto fourth = repositories.tasks.create(input);
+    input.dueDate = todayDate.toString(Qt::ISODate);
+    const auto today = repositories.tasks.create(input);
+    QVERIFY(first.succeeded() && boundary.succeeded() && third.succeeded()
+        && fourth.succeeded() && today.succeeded());
+
+    const auto page = repositories.tasks.overdueForAutomation({}, 0, 2);
+    QVERIFY(page.succeeded());
+    QCOMPARE(page.value.size(), 2);
+    QCOMPARE(page.value[0].id, first.value.id);
+    const QStringList orderedTags{QStringLiteral("Alpha"), QStringLiteral("Zed")};
+    QCOMPARE(page.value[0].tags, orderedTags);
+    QCOMPARE(page.value[0].priority, input.priority);
+    const auto &cursor = page.value.back();
+    QCOMPARE(cursor.id, boundary.value.id);
+    QVERIFY(cursor.tags.isEmpty());
+
+    QVERIFY(repositories.tasks.setCompleted(first.value.id, first.value.revision, true).succeeded());
+    input.dueDate = todayDate.addDays(-3).toString(Qt::ISODate);
+    QVERIFY(repositories.tasks.update(boundary.value.id, boundary.value.revision, input).succeeded());
+    const auto next = repositories.tasks.overdueForAutomation(cursor.dueDate, cursor.id, 3);
+    QVERIFY(next.succeeded());
+    QCOMPARE(next.value.size(), 2);
+    QCOMPARE(next.value[0].id, third.value.id);
+    QCOMPARE(next.value[1].id, fourth.value.id);
+
+    const auto wrapped = repositories.tasks.overdueForAutomation({}, 0, 2);
+    QVERIFY(wrapped.succeeded());
+    QCOMPARE(wrapped.value.size(), 2);
+    QCOMPARE(wrapped.value[0].id, boundary.value.id);
+    QCOMPARE(wrapped.value[0].dueDate, input.dueDate);
+    QCOMPARE(wrapped.value[1].id, third.value.id);
 
     database.close();
     database = QSqlDatabase();

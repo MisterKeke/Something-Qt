@@ -118,7 +118,7 @@ private:
                            domain::AppError error);
     void onValueFinished(quint64 operationId, const QVariantMap &values,
                          domain::AppError error);
-    void receiveEvent(domain::AutomationEvent event);
+    void receiveEvent(domain::AutomationEvent event, const QStringList &claimedRuleIds = {});
     void queueUntilRulesReady(domain::AutomationEvent event);
     void drainWaitingForRules();
     void onProfileMaintenanceChanged(bool active);
@@ -136,7 +136,6 @@ private:
                      bool continueSequence);
     void finishExecution(const QString &executionId, QString status, QString errorMessage = {});
     void scheduleTick();
-    void checkOverdueTasks();
     void maybeFinishShutdownPreparation();
     static domain::AutomationRule ruleFromMap(const QVariantMap &map);
     static QVariantMap ruleToMap(const domain::AutomationRule &rule);
@@ -145,6 +144,7 @@ private:
     static QString utcNow();
 
 private slots:
+    void checkOverdueTasks();
     void checkScheduledRules();
 
 private:
@@ -182,7 +182,8 @@ private:
     bool m_firstScheduleScan{true};
     bool m_overdueQueryPending{false};
     bool m_recoveryStarted{false};
-    int m_overdueOffset{0};
+    QString m_overdueDueDate;
+    qint64 m_overdueTaskId{0};
     int m_claimsPending{0};
     int m_shutdownStatusWrites{0};
     quint64 m_historyRequestGeneration{0};

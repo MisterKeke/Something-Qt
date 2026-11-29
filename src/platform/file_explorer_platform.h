@@ -31,13 +31,13 @@ struct FileExplorerBreadcrumb final {
     QString relativePath;
 };
 
-struct FileExplorerListing final {
+struct FileExplorerSnapshot final {
+    static constexpr int MaximumEntries = 2000;
     QString errorCode;
     QString relativePath;
     QString parentRelativePath;
     QVector<FileExplorerBreadcrumb> breadcrumbs;
     QVector<FileExplorerEntry> entries;
-    bool hasMore{false};
     bool truncated{false};
 };
 
@@ -47,9 +47,9 @@ public:
 
     virtual QVector<FileExplorerRootCandidate> standardRoots() const = 0;
     virtual QString canonicalDirectory(const QString &path, QString *errorCode) const = 0;
-    virtual FileExplorerListing listDirectory(
+    virtual FileExplorerSnapshot scanDirectory(
         const QString &canonicalRoot, const QString &rootLabel,
-        const QString &relativePath, const QString &query, int offset, int limit,
+        const QString &relativePath, const QString &query,
         const application::CancellationToken &cancellation) const = 0;
     virtual QString resolveRegularFile(const QString &canonicalRoot,
                                        const QString &relativePath,
@@ -68,9 +68,9 @@ class NativeFileExplorerPlatform final : public FileExplorerPlatform {
 public:
     QVector<FileExplorerRootCandidate> standardRoots() const override;
     QString canonicalDirectory(const QString &path, QString *errorCode) const override;
-    FileExplorerListing listDirectory(
+    FileExplorerSnapshot scanDirectory(
         const QString &canonicalRoot, const QString &rootLabel,
-        const QString &relativePath, const QString &query, int offset, int limit,
+        const QString &relativePath, const QString &query,
         const application::CancellationToken &cancellation) const override;
     QString resolveRegularFile(const QString &canonicalRoot,
                                const QString &relativePath,

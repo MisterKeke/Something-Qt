@@ -1,10 +1,8 @@
 #include "automation_controller.h"
 
 #include "../application/operation_coordinator.h"
-#include "../domain/task_date_rules.h"
 #include "../services/desktop_applications_service.h"
 #include "../services/setups_service.h"
-#include "../services/task_service.h"
 #include "../storage/repositories.h"
 #include "background_controller.h"
 
@@ -394,9 +392,9 @@ void AutomationController::loadHistory(const QString &ruleId, const QString &sta
         return;
     }
     const QString startUtc = start.isValid()
-        ? QDateTime(start, QTime(0, 0), Qt::LocalTime).toUTC().toString(Qt::ISODateWithMs) : QString();
+        ? QDateTime(start, QTime(0, 0)).toUTC().toString(Qt::ISODateWithMs) : QString();
     const QString endExclusiveUtc = end.isValid()
-        ? QDateTime(end.addDays(1), QTime(0, 0), Qt::LocalTime).toUTC().toString(Qt::ISODateWithMs) : QString();
+        ? QDateTime(end.addDays(1), QTime(0, 0)).toUTC().toString(Qt::ISODateWithMs) : QString();
     submitStorage([ruleId, status, triggerType, offset, startUtc, endExclusiveUtc](storage::StorageRepositories &repositories,
                     const std::function<bool()> &cancelled) {
         if (cancelled()) return storage::StorageReply{{}, {}, domain::AppError::cancelled()};
@@ -622,7 +620,8 @@ void AutomationController::onValueFinished(quint64 operationId,
     if (callback) callback(values, error);
 }
 
-void AutomationController::receiveEvent(domain::AutomationEvent event)
+void AutomationController::receiveEvent(domain::AutomationEvent event,
+                                        const QStringList &claimedRuleIds)
 {
     if (m_stopping || domain::AutomationRules::validateEvent(event).isError()) return;
     if (m_paused) return;
@@ -632,6 +631,7 @@ void AutomationController::receiveEvent(domain::AutomationEvent event)
     }
     QVector<domain::AutomationRule> matchingRules;
     for (const auto &rule : m_rules) {
+        if (claimedRuleIds.contains(rule.id)) continue;
         if (!domain::AutomationRules::triggerMatches(rule, event)
             || !domain::AutomationRules::conditionsMatch(rule, event)) continue;
         if (rule.enabled) matchingRules.push_back(rule);
@@ -1155,46 +1155,68 @@ void AutomationController::scheduleTick()
 
 void AutomationController::checkOverdueTasks()
 {
-    if (!m_ready || m_stopping || m_paused || m_overdueQueryPending) return;
+    if (!m_ready || m_stopping || m_paused || m_rulesReloadPending
+        || m_profileMaintenance || m_overdueQueryPending) return;
     bool hasRules = false;
     for (const auto &rule : m_rules)
         if (rule.enabled && rule.triggerType == QStringLiteral("task.overdue")) { hasRules = true; break; }
     if (!hasRules) return;
     m_overdueQueryPending = true;
-    const int startOffset = m_overdueOffset;
-    submitStorage([startOffset](storage::StorageRepositories &repositories,
+    submitStorage([startDueDate = m_overdueDueDate, startId = m_overdueTaskId]
+                    (storage::StorageRepositories &repositories,
                      const std::function<bool()> &cancelled) {
-        storage::TaskFilter filter;
-        filter.overdue = true;
-        filter.sort = QStringLiteral("due_date");
-        filter.direction = QStringLiteral("asc");
-        filter.limit = 200;
-        int offset = startOffset;
+        constexpr int batchSize = storage::TaskRepository::OverdueAutomationBatchSize;
+        QString afterDueDate = startDueDate;
+        qint64 afterId = startId;
         QVariantList rows;
         for (int page = 0; page < 5; ++page) {
             if (cancelled()) return storage::StorageReply{{}, {}, domain::AppError::cancelled()};
-            filter.offset = offset;
-            const auto tasks = repositories.tasks.list(filter);
+            const auto tasks = repositories.tasks.overdueForAutomation(afterDueDate, afterId, batchSize);
             if (!tasks.succeeded()) return storage::StorageReply{{}, {}, tasks.error};
-            for (const auto &task : tasks.value) rows.push_back(services::TaskService::toVariantMap(task));
-            offset += tasks.value.size();
-            if (tasks.value.size() < filter.limit) { offset = 0; break; }
+
+            QStringList eventIds;
+            eventIds.reserve(tasks.value.size());
+            for (const auto &task : tasks.value)
+                eventIds.push_back(QStringLiteral("task:overdue:%1:%2").arg(task.id).arg(task.dueDate));
+            if (cancelled()) return storage::StorageReply{{}, {}, domain::AppError::cancelled()};
+            const auto claims = repositories.automations.claimedOverdueRules(eventIds);
+            if (!claims.succeeded()) return storage::StorageReply{{}, {}, claims.error};
+            for (qsizetype i = 0; i < tasks.value.size(); ++i) {
+                const auto &task = tasks.value[i];
+                const auto &eventId = eventIds.at(i);
+                rows.push_back(QVariantMap{{QStringLiteral("id"), task.id},
+                    {QStringLiteral("title"), task.title}, {QStringLiteral("dueDate"), task.dueDate},
+                    {QStringLiteral("priority"), task.priority}, {QStringLiteral("tags"), task.tags},
+                    {QStringLiteral("eventId"), eventId},
+                    {QStringLiteral("claimedRuleIds"), claims.value.value(eventId)}});
+            }
+            // Resume after the last key even if that task is completed or moves. Wrap at the end
+            // to revisit tasks that became overdue or moved before the cursor.
+            if (tasks.value.size() < batchSize) {
+                afterDueDate.clear();
+                afterId = 0;
+                break;
+            }
+            afterDueDate = tasks.value.back().dueDate;
+            afterId = tasks.value.back().id;
         }
+        if (cancelled()) return storage::StorageReply{{}, {}, domain::AppError::cancelled()};
         storage::StorageReply reply;
         reply.values.insert(QStringLiteral("tasks"), rows);
-        reply.values.insert(QStringLiteral("nextOffset"), offset);
+        reply.values.insert(QStringLiteral("nextDueDate"), afterDueDate);
+        reply.values.insert(QStringLiteral("nextTaskId"), afterId);
         return reply;
     }, [this](const QVariantMap &values, domain::AppError error) {
         m_overdueQueryPending = false;
-        if (error.isError() || error.isCancelled()) return;
-        m_overdueOffset = values.value(QStringLiteral("nextOffset")).toInt();
+        if (error.isError() || error.isCancelled() || m_stopping || m_paused
+            || m_rulesReloadPending || m_profileMaintenance) return;
+        m_overdueDueDate = values.value(QStringLiteral("nextDueDate")).toString();
+        m_overdueTaskId = values.value(QStringLiteral("nextTaskId")).toLongLong();
         for (const QVariant &item : values.value(QStringLiteral("tasks")).toList()) {
             const QVariantMap task = item.toMap();
-            const QString dueDate = task.value(QStringLiteral("dueDate")).toString();
-            const qint64 id = task.value(QStringLiteral("id")).toLongLong();
-            if (id <= 0 || dueDate.isEmpty()) continue;
-            receiveEvent(taskEvent(QStringLiteral("task:overdue:%1:%2").arg(id).arg(dueDate),
-                task, QStringLiteral("task.overdue"), utcNow()));
+            receiveEvent(taskEvent(task.value(QStringLiteral("eventId")).toString(),
+                task, QStringLiteral("task.overdue"), utcNow()),
+                task.value(QStringLiteral("claimedRuleIds")).toStringList());
         }
     }, QStringLiteral("check overdue automation tasks"));
 }

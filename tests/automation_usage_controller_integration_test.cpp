@@ -145,6 +145,7 @@ private slots:
     void scheduledStartupAndMissedSlotsAreNotReplayed();
     void productionSchedulerClaimsAndExecutesOneAction();
     void taskCompletionWaitsForTheLatestRuleReload();
+    void overdueScanFiltersDurableClaimsByRuleAndDueDate();
     void globalTaskRuleCanLaunchAFakeSavedApplication();
     void foregroundTransitionsRunOnlyOnEntry();
     void usageShutdownFlushPersistsTheActiveSession();
@@ -275,6 +276,138 @@ void AutomationUsageControllerIntegrationTest::taskCompletionWaitsForTheLatestRu
     QCOMPARE(opened, QStringList({QStringLiteral("https://new.example/"),
                                   QStringLiteral("https://new.example/")}));
     QCOMPARE(execution.constLast().at(1).toString(), QStringLiteral("succeeded"));
+
+    QSignalSpy prepared(&controller,
+        &controllers::AutomationController::shutdownPreparationFinished);
+    controller.prepareShutdown();
+    QTRY_COMPARE_WITH_TIMEOUT(prepared.count(), 1, 5000);
+    graph.shutdown();
+    QTRY_VERIFY_WITH_TIMEOUT(graph.isShutdownComplete(), 5000);
+}
+
+void AutomationUsageControllerIntegrationTest::overdueScanFiltersDurableClaimsByRuleAndDueDate()
+{
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    application::ApplicationServiceGraph graph(QStringLiteral("overdue-scan"), temporary.path());
+    graph.start();
+    QTRY_VERIFY_WITH_TIMEOUT(
+        graph.lifecycle().state() == application::ApplicationLifecycle::State::Running, 5000);
+
+    const QDate today = QDate::currentDate();
+    const QString originalDueDate = today.addDays(-2).toString(Qt::ISODate);
+    const QString changedDueDate = today.addDays(-3).toString(Qt::ISODate);
+    QVariantMap fixture;
+    QVERIFY(waitForStorage(graph, [originalDueDate](storage::StorageRepositories &repositories,
+       const std::function<bool()> &cancelled) {
+        storage::TaskInput input;
+        input.title = QStringLiteral("Task without the required tag");
+        input.dueDate = originalDueDate;
+        input.priority = QStringLiteral("high");
+        for (int i = 0; i < storage::TaskRepository::OverdueAutomationBatchSize; ++i) {
+            if (cancelled()) return storage::StorageReply{{}, {}, domain::AppError::cancelled()};
+            const auto task = repositories.tasks.create(input);
+            if (!task.succeeded()) return storage::StorageReply{{}, {}, task.error};
+        }
+        input.title = QStringLiteral("Task with the wrong priority");
+        input.priority = QStringLiteral("low");
+        input.tags = QStringList{QStringLiteral("Other"), QStringLiteral("Work")};
+        const auto lowPriorityTask = repositories.tasks.create(input);
+        if (!lowPriorityTask.succeeded()) return storage::StorageReply{{}, {}, lowPriorityTask.error};
+        input.title = QStringLiteral("Matching task on the second page");
+        input.priority = QStringLiteral("high");
+        const auto target = repositories.tasks.create(input);
+        if (!target.succeeded()) return storage::StorageReply{{}, {}, target.error};
+        storage::StorageReply reply;
+        reply.values.insert(QStringLiteral("taskId"), target.value.id);
+        return reply;
+    }, &fixture));
+    const qint64 taskId = fixture.value(QStringLiteral("taskId")).toLongLong();
+    QVERIFY(taskId > 0);
+
+    const QString firstUrl = QStringLiteral("https://first.example/");
+    const QString secondUrl = QStringLiteral("https://second.example/");
+    auto firstRule = urlRule(QStringLiteral("overdue-first"), QStringLiteral("task.overdue"), firstUrl);
+    firstRule.triggerConfig.insert(QStringLiteral("priority"), QStringLiteral("high"));
+    firstRule.conditions = {{QStringLiteral("task_tag"), QStringLiteral("work"), {}}};
+    QVERIFY(seedRule(graph, firstRule));
+
+    QStringList opened;
+    controllers::AutomationController controller(&graph, nullptr, nullptr, nullptr, nullptr,
+        nullptr, [&opened](const QUrl &url) { opened.push_back(url.toString()); return true; });
+    QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+    QSignalSpy execution(&controller, &controllers::AutomationController::executionChanged);
+    const auto tick = [&] {
+        return QMetaObject::invokeMethod(&controller, "checkOverdueTasks", Qt::DirectConnection);
+    };
+    QVERIFY(tick());
+    QTRY_COMPARE_WITH_TIMEOUT(execution.count(), 2, 5000);
+    QCOMPARE(opened, QStringList{firstUrl});
+
+    QVariantMap pruned;
+    QVERIFY(waitForStorage(graph, [](storage::StorageRepositories &repositories,
+       const std::function<bool()> &) {
+        const auto removed = repositories.automations.pruneHistory(
+            QDateTime::currentDateTimeUtc().addSecs(1).toString(Qt::ISODateWithMs));
+        if (!removed.succeeded()) return storage::StorageReply{{}, {}, removed.error};
+        storage::StorageReply reply;
+        reply.values.insert(QStringLiteral("removed"), removed.value);
+        return reply;
+    }, &pruned));
+    QCOMPARE(pruned.value(QStringLiteral("removed")).toInt(), 1);
+    {
+        QSignalSpy storageReplies(&graph, &application::ApplicationServiceGraph::storageOperationFinished);
+        QVERIFY(tick());
+        QTRY_COMPARE_WITH_TIMEOUT(graph.operations().activeCount(), 0, 5000);
+        QCOMPARE(storageReplies.count(), 1);
+        QCOMPARE(execution.count(), 2);
+        QCOMPARE(opened, QStringList{firstUrl});
+    }
+
+    auto secondRule = firstRule;
+    secondRule.id = QStringLiteral("overdue-second");
+    secondRule.actions[0].url = secondUrl;
+    QVERIFY(seedRule(graph, secondRule));
+    controller.reload();
+    QTRY_COMPARE_WITH_TIMEOUT(controller.rules().size(), 2, 5000);
+    QVERIFY(tick());
+    QTRY_COMPARE_WITH_TIMEOUT(execution.count(), 4, 5000);
+    QCOMPARE(opened, QStringList({firstUrl, secondUrl}));
+
+    QVERIFY(waitForStorage(graph, [taskId, changedDueDate](storage::StorageRepositories &repositories,
+       const std::function<bool()> &) {
+        const auto existing = repositories.tasks.get(taskId);
+        if (!existing.succeeded()) return storage::StorageReply{{}, {}, existing.error};
+        storage::TaskInput input;
+        input.title = existing.value.title;
+        input.priority = existing.value.priority;
+        input.dueDate = changedDueDate;
+        const auto saved = repositories.tasks.update(taskId, existing.value.revision, input);
+        return storage::StorageReply{{}, {}, saved.error};
+    }, nullptr));
+    QVERIFY(tick());
+    QTRY_COMPARE_WITH_TIMEOUT(execution.count(), 8, 5000);
+    QCOMPARE(opened.count(firstUrl), 2);
+    QCOMPARE(opened.count(secondUrl), 2);
+
+    QVariantMap history;
+    QVERIFY(waitForStorage(graph, [](storage::StorageRepositories &repositories,
+       const std::function<bool()> &) {
+        const auto rows = repositories.automations.history({}, QStringLiteral("succeeded"),
+            QStringLiteral("task.overdue"), {}, {}, 10, 0);
+        if (!rows.succeeded()) return storage::StorageReply{{}, {}, rows.error};
+        storage::StorageReply reply;
+        reply.values.insert(QStringLiteral("rows"), rows.value);
+        return reply;
+    }, &history));
+    QStringList eventIds;
+    for (const auto &row : history.value(QStringLiteral("rows")).toList())
+        eventIds.push_back(row.toMap().value(QStringLiteral("eventId")).toString());
+    const QString originalEvent = QStringLiteral("task:overdue:%1:%2").arg(taskId).arg(originalDueDate);
+    const QString changedEvent = QStringLiteral("task:overdue:%1:%2").arg(taskId).arg(changedDueDate);
+    QCOMPARE(eventIds.size(), 3);
+    QCOMPARE(eventIds.count(originalEvent), 1);
+    QCOMPARE(eventIds.count(changedEvent), 2);
 
     QSignalSpy prepared(&controller,
         &controllers::AutomationController::shutdownPreparationFinished);

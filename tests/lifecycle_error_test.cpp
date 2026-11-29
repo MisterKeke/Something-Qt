@@ -2,6 +2,7 @@
 #include "application/application_service_graph.h"
 #include "application/capability_registry.h"
 #include "application/operation_coordinator.h"
+#include "controllers/file_explorer_controller.h"
 #include "domain/app_error.h"
 #include "platform/profile_instance_lock.h"
 #include "services/bounded_worker_pool.h"
@@ -13,10 +14,57 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include <atomic>
 #include <functional>
 #include <utility>
 
 using namespace something;
+
+namespace {
+
+class DelayedExplorerPlatform final : public platform::FileExplorerPlatform {
+public:
+    QVector<platform::FileExplorerRootCandidate> standardRoots() const override
+    {
+        return {{QStringLiteral("Fixture root"), QStringLiteral("home"), QStringLiteral("fixture")}};
+    }
+    QString canonicalDirectory(const QString &path, QString *) const override { return path; }
+    QString resolveRegularFile(const QString &, const QString &, QString *) const override { return {}; }
+    platform::FileExplorerSnapshot scanDirectory(const QString &, const QString &rootLabel,
+        const QString &path, const QString &query,
+        const application::CancellationToken &) const override
+    {
+        ++scans;
+        const QString view = path.isEmpty() ? query : path;
+        if (view == QStringLiteral("old")) {
+            oldScanStarted.release();
+            releaseOldScan.tryAcquire(1, 5000);
+        }
+        platform::FileExplorerSnapshot snapshot;
+        snapshot.relativePath = path;
+        snapshot.breadcrumbs.push_back({rootLabel, {}});
+        for (int i = 0; i < 251; ++i) {
+            platform::FileExplorerEntry row;
+            row.name = QStringLiteral("%1-%2").arg(view).arg(i, 3, 10, QLatin1Char('0'));
+            row.relativePath = path.isEmpty() ? row.name : path + QLatin1Char('/') + row.name;
+            snapshot.entries.push_back(row);
+        }
+        return snapshot;
+    }
+
+    mutable std::atomic_int scans{0};
+    mutable QSemaphore oldScanStarted;
+    mutable QSemaphore releaseOldScan;
+};
+
+class UnusedExplorerShell final : public platform::FileExplorerShell {
+public:
+    bool supportsNativeActions() const noexcept override { return false; }
+    domain::AppError openFile(const QString &) override { return {}; }
+    domain::AppError recycleFile(const QString &) override { return {}; }
+};
+
+} // namespace
 
 class LifecycleErrorTest final : public QObject {
     Q_OBJECT
@@ -24,6 +72,8 @@ class LifecycleErrorTest final : public QObject {
 private slots:
     void safeMessagesAreStableAndCancellationIsQuiet();
     void newerOperationCancelsAndRejectsOlderResult();
+    void explorerRejectsLateListing_data();
+    void explorerRejectsLateListing();
     void shutdownRejectsNewWorkAndWaitsForCompletion();
     void optionalCapabilityFailureDoesNotFailApplication();
     void profileLockIsExclusiveOnlyWithinProfile();
@@ -75,6 +125,51 @@ void LifecycleErrorTest::newerOperationCancelsAndRejectsOlderResult()
     QVERIFY(operations.acceptsResult(newer.id));
     QVERIFY(operations.finish(newer.id));
     QCOMPARE(operations.activeCount(), 0);
+}
+
+void LifecycleErrorTest::explorerRejectsLateListing_data()
+{
+    QTest::addColumn<bool>("navigate");
+    QTest::newRow("folder") << true;
+    QTest::newRow("query") << false;
+}
+
+void LifecycleErrorTest::explorerRejectsLateListing()
+{
+    QFETCH(bool, navigate);
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    DelayedExplorerPlatform platform;
+    UnusedExplorerShell shell;
+    services::FileExplorerService service(&platform, &shell);
+    application::ApplicationServiceGraph graph(QStringLiteral("explorer-race"), temporary.path());
+    controllers::FileExplorerController controller(&graph, &service, &shell);
+    graph.start();
+    controller.setPageVisible(true);
+    QTRY_VERIFY_WITH_TIMEOUT(controller.hasMore(), 5000);
+
+    const auto changeView = [&](const QString &view) {
+        if (navigate) controller.navigateToPath(view);
+        else controller.setQuery(view);
+    };
+    changeView(QStringLiteral("old"));
+    QTRY_VERIFY_WITH_TIMEOUT(platform.oldScanStarted.available() > 0, 5000);
+    changeView(QStringLiteral("new"));
+    QTRY_COMPARE_WITH_TIMEOUT(controller.entries()->entryAt(0).name, QStringLiteral("new-000"), 5000);
+
+    platform.releaseOldScan.release();
+    QTRY_COMPARE_WITH_TIMEOUT(graph.operations().activeCount(), 0, 5000);
+    QCOMPARE(controller.entries()->count(), 250);
+    QCOMPARE(controller.entries()->entryAt(0).name, QStringLiteral("new-000"));
+    QVERIFY(controller.hasMore());
+
+    controller.loadMore();
+    QTRY_COMPARE_WITH_TIMEOUT(controller.entries()->count(), 251, 5000);
+    QCOMPARE(controller.entries()->entryAt(250).name, QStringLiteral("new-250"));
+    QCOMPARE(platform.scans.load(), 3);
+    QVERIFY(!controller.hasMore());
+    graph.shutdown();
+    QTRY_VERIFY_WITH_TIMEOUT(graph.isShutdownComplete(), 5000);
 }
 
 void LifecycleErrorTest::shutdownRejectsNewWorkAndWaitsForCompletion()

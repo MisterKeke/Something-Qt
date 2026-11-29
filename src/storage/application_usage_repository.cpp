@@ -40,7 +40,7 @@ bool pruneExpiredData(QSqlDatabase &database, int retentionDays, QString *diagno
     if (retentionDays <= 0) return true;
     const QDate cutoff = QDate::currentDate().addDays(1 - retentionDays);
     const QString cutoffDay = cutoff.toString(Qt::ISODate);
-    const QString cutoffUtc = QDateTime(cutoff, QTime(0, 0), Qt::LocalTime)
+    const QString cutoffUtc = QDateTime(cutoff, QTime(0, 0))
                                   .toUTC().toString(Qt::ISODateWithMs);
     QSqlQuery segments(database);
     segments.prepare(QStringLiteral("DELETE FROM usage_segments WHERE local_day < ?"));

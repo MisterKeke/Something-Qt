@@ -117,7 +117,7 @@ void FileExplorerTest::rootsAreOpaqueSessionScopedAndDeduplicated()
 void FileExplorerTest::listIsImmediateDeterministicAndFilterable()
 {
     const auto token = application::CancellationSource().token();
-    const QVariantMap result = m_service.listDirectory(m_rootId, {}, {}, 0, 250, token);
+    const QVariantMap result = m_service.listDirectory(m_rootId, {}, {}, 250, token);
     QVERIFY(result.value(QStringLiteral("ok")).toBool());
     const QVariantList rows = result.value(QStringLiteral("entries")).toList();
     QCOMPARE(rows.size(), 2);
@@ -126,11 +126,11 @@ void FileExplorerTest::listIsImmediateDeterministicAndFilterable()
     QVERIFY(rows.at(0).toMap().value(QStringLiteral("canNavigate")).toBool());
 
     const QVariantMap nested = m_service.listDirectory(
-        m_rootId, {}, QStringLiteral("nested"), 0, 250, token);
+        m_rootId, {}, QStringLiteral("nested"), 250, token);
     QVERIFY(nested.value(QStringLiteral("ok")).toBool());
     QCOMPARE(nested.value(QStringLiteral("entries")).toList().size(), 0);
     const QVariantMap currentOnly = m_service.listDirectory(
-        m_rootId, QStringLiteral("Folder"), QStringLiteral("nested"), 0, 250, token);
+        m_rootId, QStringLiteral("Folder"), QStringLiteral("nested"), 250, token);
     QVERIFY(currentOnly.value(QStringLiteral("ok")).toBool());
     QCOMPARE(currentOnly.value(QStringLiteral("entries")).toList().size(), 1);
 }
@@ -140,19 +140,33 @@ void FileExplorerTest::listingIsPagedAndReportsTruncation()
     for (int i = 0; i < 260; ++i)
         QVERIFY(!createFile(m_root.path(), QStringLiteral("item-%1.txt").arg(i, 3, 10, QLatin1Char('0'))).isEmpty());
     const auto token = application::CancellationSource().token();
-    const QVariantMap first = m_service.listDirectory(m_rootId, {}, {}, 0, 250, token);
+    const QVariantMap first = m_service.listDirectory(m_rootId, {}, {}, 250, token);
     QVERIFY(first.value(QStringLiteral("ok")).toBool());
     QCOMPARE(first.value(QStringLiteral("entries")).toList().size(), 250);
     QVERIFY(first.value(QStringLiteral("hasMore")).toBool());
     QVERIFY(!first.value(QStringLiteral("truncated")).toBool());
-    const QVariantMap second = m_service.listDirectory(m_rootId, {}, {}, 250, 250, token);
+    const auto snapshot = first.value(QStringLiteral("snapshot")).value<services::FileExplorerSnapshotPtr>();
+    QVERIFY(snapshot);
+    // A name inserted before the page boundary would shift the second page in a fresh scan.
+    const QString addedName = QStringLiteral("Added.txt");
+    QVERIFY(!createFile(m_root.path(), addedName).isEmpty());
+    const QVariantMap second = m_service.listDirectoryPage(snapshot, 250, 250, token);
     QVERIFY(second.value(QStringLiteral("ok")).toBool());
     QCOMPARE(second.value(QStringLiteral("entries")).toList().size(), 12);
+    QCOMPARE(second.value(QStringLiteral("entries")).toList().front().toMap()
+                 .value(QStringLiteral("name")).toString(), QStringLiteral("item-248.txt"));
+    QCOMPARE(second.value(QStringLiteral("breadcrumbs")), first.value(QStringLiteral("breadcrumbs")));
     QVERIFY(!second.value(QStringLiteral("hasMore")).toBool());
 
     for (int i = 260; i < 2001; ++i)
         QVERIFY(!createFile(m_root.path(), QStringLiteral("item-%1.txt").arg(i, 4, 10, QLatin1Char('0'))).isEmpty());
-    const QVariantMap capped = m_service.listDirectory(m_rootId, {}, {}, 1750, 250, token);
+    const QVariantMap refreshed = m_service.listDirectory(m_rootId, {}, {}, 250, token);
+    QVERIFY(refreshed.value(QStringLiteral("ok")).toBool());
+    QCOMPARE(refreshed.value(QStringLiteral("entries")).toList().at(1).toMap()
+                 .value(QStringLiteral("name")).toString(), addedName);
+    const auto refreshedSnapshot = refreshed.value(QStringLiteral("snapshot"))
+                                       .value<services::FileExplorerSnapshotPtr>();
+    const QVariantMap capped = m_service.listDirectoryPage(refreshedSnapshot, 1750, 250, token);
     QVERIFY(capped.value(QStringLiteral("ok")).toBool());
     QCOMPARE(capped.value(QStringLiteral("entries")).toList().size(), 250);
     QVERIFY(capped.value(QStringLiteral("truncated")).toBool());
@@ -163,7 +177,7 @@ void FileExplorerTest::rejectsTraversalAndDoesNotFollowLinks()
 {
     const auto token = application::CancellationSource().token();
     const QVariantMap traversal = m_service.listDirectory(
-        m_rootId, QStringLiteral("../outside"), {}, 0, 250, token);
+        m_rootId, QStringLiteral("../outside"), {}, 250, token);
     QVERIFY(!traversal.value(QStringLiteral("ok")).toBool());
     QCOMPARE(traversal.value(QStringLiteral("errorCode")).toString(), QStringLiteral("invalid-path"));
 
@@ -178,7 +192,7 @@ void FileExplorerTest::rejectsTraversalAndDoesNotFollowLinks()
     const bool linked = QFile::link(m_outside.path(), linkPath);
 #endif
     if (!linked) QSKIP("The current test platform does not permit creating a directory link.");
-    const QVariantMap listed = m_service.listDirectory(m_rootId, {}, {}, 0, 250, token);
+    const QVariantMap listed = m_service.listDirectory(m_rootId, {}, {}, 250, token);
     QVERIFY(listed.value(QStringLiteral("ok")).toBool());
     bool foundBlockedLink = false;
     for (const QVariant &value : listed.value(QStringLiteral("entries")).toList()) {
@@ -191,7 +205,7 @@ void FileExplorerTest::rejectsTraversalAndDoesNotFollowLinks()
     }
     QVERIFY(foundBlockedLink);
     const QVariantMap followed = m_service.listDirectory(
-        m_rootId, QStringLiteral("outside-link"), {}, 0, 250, token);
+        m_rootId, QStringLiteral("outside-link"), {}, 250, token);
     QVERIFY(!followed.value(QStringLiteral("ok")).toBool());
     QCOMPARE(followed.value(QStringLiteral("errorCode")).toString(), QStringLiteral("unsafe-link"));
 }
@@ -199,11 +213,17 @@ void FileExplorerTest::rejectsTraversalAndDoesNotFollowLinks()
 void FileExplorerTest::cancellationStopsTheCurrentListing()
 {
     application::CancellationSource cancellation;
+    const auto first = m_service.listDirectory(m_rootId, {}, {}, 1, cancellation.token());
+    const auto snapshot = first.value(QStringLiteral("snapshot")).value<services::FileExplorerSnapshotPtr>();
+    QVERIFY(snapshot);
     cancellation.requestCancellation();
     const QVariantMap result = m_service.listDirectory(
-        m_rootId, {}, {}, 0, 250, cancellation.token());
+        m_rootId, {}, {}, 250, cancellation.token());
     QVERIFY(!result.value(QStringLiteral("ok")).toBool());
     QCOMPARE(result.value(QStringLiteral("errorCode")).toString(), QStringLiteral("cancelled"));
+    const auto next = m_service.listDirectoryPage(snapshot, 1, 1, cancellation.token());
+    QVERIFY(!next.value(QStringLiteral("ok")).toBool());
+    QCOMPARE(next.value(QStringLiteral("errorCode")).toString(), QStringLiteral("cancelled"));
 }
 
 void FileExplorerTest::nativeActionsReceiveOnlyValidatedRegularFiles()

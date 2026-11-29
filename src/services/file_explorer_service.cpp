@@ -9,6 +9,8 @@
 namespace something::services {
 namespace {
 
+constexpr int MaximumPageSize = 500;
+
 QVariantMap entryValue(const platform::FileExplorerEntry &entry)
 {
     return {{QStringLiteral("name"), entry.name},
@@ -122,32 +124,52 @@ QVariantMap FileExplorerService::addSessionRoot(
 
 QVariantMap FileExplorerService::listDirectory(
     const QString &rootId, const QString &relativePath, const QString &query,
-    int offset, int limit, const application::CancellationToken &cancellation) const
+    int limit, const application::CancellationToken &cancellation) const
 {
     if (cancellation.isCancellationRequested()) return errorValue(QStringLiteral("cancelled"));
     const RootGrant root = rootForId(rootId);
     if (root.id.isEmpty()) return errorValue(QStringLiteral("invalid-root"));
-    const platform::FileExplorerListing listing = m_platform->listDirectory(
-        root.canonicalPath, root.label, relativePath, query, offset, limit, cancellation);
+    if (limit <= 0 || limit > MaximumPageSize) return errorValue(QStringLiteral("invalid-page"));
+    auto listing = m_platform->scanDirectory(
+        root.canonicalPath, root.label, relativePath, query, cancellation);
     if (!listing.errorCode.isEmpty()) return errorValue(listing.errorCode);
+    const auto snapshot = std::make_shared<const FileExplorerListingSnapshot>(
+        FileExplorerListingSnapshot{root.id, std::move(listing)});
+    return listDirectoryPage(snapshot, 0, limit, cancellation);
+}
 
+QVariantMap FileExplorerService::listDirectoryPage(
+    const FileExplorerSnapshotPtr &snapshot, int offset, int limit,
+    const application::CancellationToken &cancellation) const
+{
+    if (cancellation.isCancellationRequested()) return errorValue(QStringLiteral("cancelled"));
+    if (!snapshot || offset < 0 || offset >= platform::FileExplorerSnapshot::MaximumEntries
+        || limit <= 0 || limit > MaximumPageSize)
+        return errorValue(QStringLiteral("invalid-page"));
+    const auto &listing = snapshot->listing;
+    const qsizetype first = qMin<qsizetype>(offset, listing.entries.size());
+    const qsizetype end = qMin<qsizetype>(offset + limit, listing.entries.size());
     QVariantList breadcrumbs;
     QVariantList entries;
     breadcrumbs.reserve(listing.breadcrumbs.size());
-    entries.reserve(listing.entries.size());
+    entries.reserve(end - first);
     for (const auto &breadcrumb : listing.breadcrumbs) {
         breadcrumbs.push_back(QVariantMap{{QStringLiteral("label"), breadcrumb.label},
                                           {QStringLiteral("relativePath"), breadcrumb.relativePath}});
     }
-    for (const auto &entry : listing.entries) entries.push_back(entryValue(entry));
-    return {{QStringLiteral("ok"), true},
-            {QStringLiteral("rootId"), root.id},
+    for (qsizetype i = first; i < end; ++i) entries.push_back(entryValue(listing.entries.at(i)));
+    if (cancellation.isCancellationRequested()) return errorValue(QStringLiteral("cancelled"));
+    const bool hasMore = end < listing.entries.size();
+    QVariantMap page{{QStringLiteral("ok"), true},
+            {QStringLiteral("rootId"), snapshot->rootId},
             {QStringLiteral("relativePath"), listing.relativePath},
             {QStringLiteral("parentRelativePath"), listing.parentRelativePath},
             {QStringLiteral("breadcrumbs"), breadcrumbs},
             {QStringLiteral("entries"), entries},
-            {QStringLiteral("hasMore"), listing.hasMore},
+            {QStringLiteral("hasMore"), hasMore},
             {QStringLiteral("truncated"), listing.truncated}};
+    if (hasMore) page.insert(QStringLiteral("snapshot"), QVariant::fromValue(snapshot));
+    return page;
 }
 
 QVariantMap FileExplorerService::openFile(

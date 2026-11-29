@@ -50,6 +50,14 @@ using domain::TaskScheduleProposal;
 using domain::TaskScheduleSnapshot;
 using domain::SchedulingPreferences;
 
+struct OverdueAutomationTask final {
+    qint64 id{0};
+    QString title;
+    QString dueDate;
+    QString priority;
+    QStringList tags;
+};
+
 struct TaskAutomationExecution final {
     QString executionId;
     qint64 automationId{0};

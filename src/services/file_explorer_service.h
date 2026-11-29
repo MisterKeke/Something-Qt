@@ -2,11 +2,20 @@
 
 #include "../platform/file_explorer_platform.h"
 
+#include <QMetaType>
 #include <QReadWriteLock>
 #include <QVector>
 #include <QVariantMap>
 
+#include <memory>
+
 namespace something::services {
+
+struct FileExplorerListingSnapshot final {
+    QString rootId;
+    platform::FileExplorerSnapshot listing;
+};
+using FileExplorerSnapshotPtr = std::shared_ptr<const FileExplorerListingSnapshot>;
 
 class FileExplorerService final {
 public:
@@ -17,8 +26,10 @@ public:
     QVariantMap addSessionRoot(const QString &path,
                                const application::CancellationToken &cancellation);
     QVariantMap listDirectory(const QString &rootId, const QString &relativePath,
-                              const QString &query, int offset, int limit,
+                              const QString &query, int limit,
                               const application::CancellationToken &cancellation) const;
+    QVariantMap listDirectoryPage(const FileExplorerSnapshotPtr &snapshot, int offset, int limit,
+                                  const application::CancellationToken &cancellation) const;
     QVariantMap openFile(const QString &rootId, const QString &relativePath,
                          const application::CancellationToken &cancellation) const;
     QVariantMap recycleFile(const QString &rootId, const QString &relativePath,
@@ -45,3 +56,5 @@ private:
 };
 
 } // namespace something::services
+
+Q_DECLARE_METATYPE(something::services::FileExplorerSnapshotPtr)

@@ -48,7 +48,6 @@ FileExplorerController::FileExplorerController(
     m_queryTimer.setInterval(200);
     connect(&m_queryTimer, &QTimer::timeout, this, [this] {
         if (!m_rootId.isEmpty() && m_pageVisible) {
-            m_hasMore = false;
             m_truncated = false;
             requestListing(0, false);
         }
@@ -78,6 +77,7 @@ void FileExplorerController::setPageVisible(bool visible)
     m_pageVisible = visible;
     if (!visible) {
         m_queryTimer.stop();
+        m_listingSnapshot.reset();
         const auto pending = m_pending.constFind(m_listOperation);
         if (pending != m_pending.cend() && pending->historyMode != HistoryMode::None) {
             m_deferredLocation = {pending->rootId, pending->relativePath};
@@ -267,6 +267,7 @@ void FileExplorerController::setQuery(const QString &query)
     }
     m_query = query;
     m_errorMessage.clear();
+    m_listingSnapshot.reset();
     cancelListing();
     m_queryTimer.stop();
     if (!m_rootId.isEmpty() && m_pageVisible) m_queryTimer.start();
@@ -276,7 +277,6 @@ void FileExplorerController::setQuery(const QString &query)
 void FileExplorerController::requestListing(int offset, bool append)
 {
     if (!m_ready || !m_pageVisible || m_rootId.isEmpty()) return;
-    if (append && (m_loading || !m_hasMore)) return;
     requestListingFor(m_rootId, m_relativePath, m_query, offset, append);
 }
 
@@ -287,7 +287,8 @@ void FileExplorerController::requestListingFor(const QString &rootId,
                                                int targetHistoryIndex)
 {
     if (!m_ready || !m_pageVisible || rootId.isEmpty()) return;
-    if (append && (m_loading || !m_hasMore)) return;
+    if (append && (m_loading || !m_listingSnapshot)) return;
+    if (!append) m_listingSnapshot.reset();
     cancelListing();
     const auto operation = m_graph->beginOperation(QStringLiteral("list file explorer directory"),
                                                     QStringLiteral("file-explorer-list"));
@@ -298,7 +299,6 @@ void FileExplorerController::requestListingFor(const QString &rootId,
     pending.rootId = rootId;
     pending.relativePath = relativePath;
     pending.query = query;
-    pending.offset = offset;
     pending.historyMode = historyMode;
     pending.historyIndex = targetHistoryIndex;
     pending.append = append;
@@ -306,13 +306,12 @@ void FileExplorerController::requestListingFor(const QString &rootId,
     m_listOperation = operation.id.value;
     m_loading = true;
     auto *service = m_service;
-    const int requestedOffset = offset;
     if (!m_graph->submitExpensiveValue(operation,
-        [service, rootId, relativePath, query, requestedOffset](
+        [service, rootId, relativePath, query, offset, snapshot = m_listingSnapshot](
             const application::CancellationToken &token) {
             services::BoundedWorkerPool::ValueResult result;
-            result.values = service->listDirectory(rootId, relativePath, query,
-                                                    requestedOffset, 250, token);
+            result.values = snapshot ? service->listDirectoryPage(snapshot, offset, 250, token)
+                                     : service->listDirectory(rootId, relativePath, query, 250, token);
             if (result.values.value(QStringLiteral("errorCode")).toString()
                 == QStringLiteral("cancelled")) result.error = domain::AppError::cancelled();
             return result;
@@ -325,7 +324,7 @@ void FileExplorerController::requestListingFor(const QString &rootId,
 
 void FileExplorerController::loadMore()
 {
-    if (m_hasMore && !m_loading && !m_queryTimer.isActive())
+    if (m_listingSnapshot && !m_loading && !m_queryTimer.isActive())
         requestListing(m_entries.count(), true);
 }
 
@@ -492,7 +491,8 @@ void FileExplorerController::onWorkerFinished(quint64 id, const QVariantMap &val
         else m_entries.replace(page);
         m_parentRelativePath = values.value(QStringLiteral("parentRelativePath")).toString();
         m_breadcrumbs = values.value(QStringLiteral("breadcrumbs")).toList();
-        m_hasMore = values.value(QStringLiteral("hasMore")).toBool();
+        m_listingSnapshot = values.value(QStringLiteral("snapshot"))
+                                .value<services::FileExplorerSnapshotPtr>();
         m_truncated = values.value(QStringLiteral("truncated")).toBool();
         if (!pending.append) {
             m_rootId = pending.rootId;
@@ -509,11 +509,20 @@ void FileExplorerController::onWorkerFinished(quint64 id, const QVariantMap &val
         m_notification = QStringLiteral("File opened.");
         finish(id);
         break;
-    case Kind::RecycleFile:
+    case Kind::RecycleFile: {
         m_notification = QStringLiteral("File moved to the Recycle Bin.");
+        m_listingSnapshot.reset();
         finish(id);
-        if (!m_rootId.isEmpty() && m_pageVisible) requestListing(0, false);
+        // Rebuild the pending location so a recycle completion cannot undo navigation.
+        const Pending listing = m_pending.value(m_listOperation);
+        if (m_listOperation && !listing.append) {
+            requestListingFor(listing.rootId, listing.relativePath, listing.query, 0, false,
+                              listing.historyMode, listing.historyIndex);
+        } else if (!m_queryTimer.isActive()) {
+            requestListing(0, false);
+        }
         break;
+    }
     }
 }
 
@@ -621,6 +630,7 @@ void FileExplorerController::cancelListing()
 void FileExplorerController::cancelAll()
 {
     m_queryTimer.stop();
+    m_listingSnapshot.reset();
     const auto pending = m_pending;
     m_pending.clear();
     m_placesOperation = 0;

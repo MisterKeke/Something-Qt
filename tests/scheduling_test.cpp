@@ -12,7 +12,7 @@ namespace {
 SchedulingInput baseInput()
 {
     SchedulingInput input;
-    input.nowUtc = QDateTime(QDate(2026, 1, 5), QTime(8, 0), Qt::UTC);
+    input.nowUtc = QDateTime(QDate(2026, 1, 5), QTime(8, 0), QTimeZone::utc());
     input.localTimeZone = QTimeZone::utc();
     input.preferences.preferredWorkingDays = {1, 2, 3, 4, 5};
     input.preferences.workdayStart = QTime(9, 0);
@@ -149,7 +149,7 @@ void SchedulingTest::highPriorityTiesUseStableTaskIdOrder()
 void SchedulingTest::overdueAndSameDayDeadlinesAreExplicitAndNeverScheduledInThePast()
 {
     SchedulingInput input = baseInput();
-    input.nowUtc = QDateTime(QDate(2026, 1, 5), QTime(9, 31, 30), Qt::UTC);
+    input.nowUtc = QDateTime(QDate(2026, 1, 5), QTime(9, 31, 30), QTimeZone::utc());
     input.preferences.defaultEstimatedDurationMinutes = 30;
     input.preferences.maximumPlannedWorkMinutesPerDay = 120;
     input.incompleteTasks = {
@@ -170,7 +170,7 @@ void SchedulingTest::overdueAndSameDayDeadlinesAreExplicitAndNeverScheduledInThe
     QCOMPARE(dueToday->plannedDate.value(), QDate(2026, 1, 5));
     QCOMPARE(overdue->plannedStartTime.value(), QTime(9, 32));
     QCOMPARE(dueToday->plannedStartTime.value(), QTime(10, 17));
-    QVERIFY(QDateTime(result.today, overdue->plannedStartTime.value(), Qt::UTC)
+    QVERIFY(QDateTime(result.today, overdue->plannedStartTime.value(), QTimeZone::utc())
             >= input.nowUtc);
 }
 
@@ -234,7 +234,7 @@ void SchedulingTest::daylightSavingGapAndRepeatedHourRemainValid()
 
     SchedulingInput spring = baseInput();
     spring.localTimeZone = newYork;
-    spring.nowUtc = QDateTime(QDate(2026, 3, 8), QTime(5, 0), Qt::UTC);
+    spring.nowUtc = QDateTime(QDate(2026, 3, 8), QTime(5, 0), QTimeZone::utc());
     spring.preferences.preferredWorkingDays = {7};
     spring.preferences.workdayStart = QTime(1, 0);
     spring.preferences.workdayEnd = QTime(4, 0);
@@ -254,7 +254,7 @@ void SchedulingTest::daylightSavingGapAndRepeatedHourRemainValid()
 
     SchedulingInput autumn = baseInput();
     autumn.localTimeZone = newYork;
-    autumn.nowUtc = QDateTime(QDate(2026, 11, 1), QTime(4, 0), Qt::UTC);
+    autumn.nowUtc = QDateTime(QDate(2026, 11, 1), QTime(4, 0), QTimeZone::utc());
     autumn.preferences.preferredWorkingDays = {7};
     autumn.preferences.workdayStart = QTime(1, 0);
     autumn.preferences.workdayEnd = QTime(3, 0);

@@ -1,6 +1,7 @@
 #include "domain/automation_rules.h"
 
 #include <QtTest>
+#include <QTimeZone>
 
 using namespace something::domain;
 
@@ -187,7 +188,7 @@ void AutomationRulesTest::scheduledRulesEvaluateLocalCalendarConditions()
 
 void AutomationRulesTest::scheduledTimeMatchesMinuteWhenSecondsAndMillisecondsArePresent()
 {
-    const QDateTime localNow(QDate(2026, 11, 1), QTime(9, 0, 37, 842), Qt::UTC);
+    const QDateTime localNow(QDate(2026, 11, 1), QTime(9, 0, 37, 842), QTimeZone::utc());
     QVERIFY(AutomationRules::scheduledTimeMatchesMinute(QStringLiteral("09:00"), localNow));
     QVERIFY(!AutomationRules::scheduledTimeMatchesMinute(QStringLiteral("09:01"), localNow));
     QVERIFY(!AutomationRules::scheduledTimeMatchesMinute(QStringLiteral("09:0x"), localNow));

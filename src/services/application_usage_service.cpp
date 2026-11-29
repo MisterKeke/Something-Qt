@@ -721,9 +721,9 @@ void ApplicationUsageService::appendDuration(ActiveSession &session, const QStri
     while (cursor < endUtc) {
         const QDateTime localCursor = cursor.toLocalTime();
         const QDateTime nextHour = localCursor.time().hour() == 23
-            ? QDateTime(localCursor.date().addDays(1), QTime(0, 0), Qt::LocalTime)
+            ? QDateTime(localCursor.date().addDays(1), QTime(0, 0))
             : QDateTime(localCursor.date(),
-                        QTime(localCursor.time().hour() + 1, 0), Qt::LocalTime);
+                        QTime(localCursor.time().hour() + 1, 0));
         QDateTime pieceEnd = endUtc;
         const QDateTime nextHourUtc = nextHour.toUTC();
         if (nextHourUtc > cursor && nextHourUtc < endUtc) pieceEnd = nextHourUtc;

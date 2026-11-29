@@ -278,7 +278,7 @@ bool parseUnixTimestamp(const QJsonValue &value, QDateTime *output)
     constexpr double maximumSeconds = 253402300799.0;
     if (seconds < minimumSeconds || seconds > maximumSeconds) return false;
     const qint64 milliseconds = static_cast<qint64>(std::llround(seconds * 1000.0));
-    *output = QDateTime::fromMSecsSinceEpoch(milliseconds, Qt::UTC);
+    *output = QDateTime::fromMSecsSinceEpoch(milliseconds, QTimeZone::utc());
     return output->isValid();
 }
 

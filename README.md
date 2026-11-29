@@ -54,4 +54,32 @@ A Windows x64 Release build and portable deployment have succeeded. The latest r
 
 ## Windows deployment
 
+From the repository root, use a Windows shell with GNU Make (`mingw32-make`),
+CMake, and Ninja on `PATH`. Set `CMAKE_PREFIX_PATH` to the Qt MinGW kit or pass
+`QT_PREFIX=<kit path>` to Make. For Qt Online Installer kits, the Make targets
+select the matching compiler installed under Qt's `Tools` directory. For a
+custom Qt installation, pass `MINGW_BIN=<matching compiler bin directory>`.
+Portable deployment requires Qt 6.7 or newer. The test configuration requires
+the kit's Qt Test module.
+
+```powershell
+mingw32-make portable SomethingQt-win64
+mingw32-make test
+```
+
+The portable target builds and writes `out/release/SomethingQt-win64.zip`.
+Use letters, digits, dots, underscores, or hyphens in the name. The `.zip`
+extension is optional. You can also pass
+`mingw32-make portable ZIP_NAME=SomethingQt-win64`. The default archive is
+`out/release/SomethingQt-portable.zip`. A successful package replaces an archive
+of the same name. Extract the entire ZIP and run `bin/SomethingQt.exe`.
+
+The test target builds the opt-in test configuration under `out/tests` and
+runs CTest with failure output. Each Qt and compiler pair gets its own CMake
+cache under `out/release` or `out/tests`. Both targets accept `JOBS`, `CMAKE`,
+`CMAKE_ARGS`, and `LEXBOR_SOURCE_DIR` overrides. Make uses the local Lexbor
+3.0.0 checkout in `out/dependencies/lexbor-3.0.0` when present. Otherwise CMake
+fetches the pinned release. Use `CTEST` to override the CTest executable
+bundled with the selected CMake.
+
 The project has a configurable Windows install/deployment path using Qt's QML-aware CMake deployment helper. It produces a relocatable application folder. User profiles remain in the Qt application data location outside that tree. A Release testing ZIP has been built and checked statically; see [`docs/windows-deployment.md`](docs/windows-deployment.md) for dependency accounting, profile/upgrade behavior and unrun clean-machine acceptance checks.

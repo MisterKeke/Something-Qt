@@ -14,8 +14,12 @@ namespace something::storage {
 
 class TaskRepository final {
 public:
+    static constexpr int OverdueAutomationBatchSize = 200;
+
     explicit TaskRepository(QSqlDatabase &database);
     RepositoryResult<QVector<Task>> list(const TaskFilter &filter = {}) const;
+    RepositoryResult<QVector<OverdueAutomationTask>> overdueForAutomation(
+        const QString &afterDueDate, qint64 afterId, int limit) const;
     RepositoryResult<Task> get(qint64 id) const;
     RepositoryResult<Task> create(const TaskInput &input);
     RepositoryResult<Task> update(qint64 id, qint64 expectedRevision, const TaskInput &input);
@@ -70,8 +74,11 @@ class AutomationRepository final {
 public:
     explicit AutomationRepository(QSqlDatabase &database);
     RepositoryResult<QVector<AutomationRule>> rules() const;
+    RepositoryResult<AutomationRule> loadRule(const QString &ruleId) const;
     RepositoryResult<AutomationRule> saveRule(AutomationRule rule, qint64 expectedRevision);
     RepositoryResult<void> removeRule(const QString &ruleId);
+    RepositoryResult<QHash<QString, QStringList>> claimedOverdueRules(
+        const QStringList &eventIds) const;
     RepositoryResult<bool> insertExecution(const QString &executionId,
         const QString &ruleId, const QString &ruleName, const AutomationEvent &event,
         const QString &requestedAtUtc);
@@ -87,7 +94,7 @@ public:
     RepositoryResult<int> pruneHistory(QString finishedBeforeUtc);
 
 private:
-    RepositoryResult<AutomationRule> loadRule(const QString &ruleId) const;
+    RepositoryResult<QVector<AutomationRule>> loadRules(const QString &ruleId) const;
     QSqlDatabase &m_database;
 };
 

@@ -410,8 +410,8 @@ void ApplicationUsageController::updateDateRange()
     }
     m_firstLocalDay = first.toString(Qt::ISODate);
     m_lastLocalDay = last.toString(Qt::ISODate);
-    const QDateTime localStart(first, QTime(0, 0), Qt::LocalTime);
-    const QDateTime localEnd(last.addDays(1), QTime(0, 0), Qt::LocalTime);
+    const QDateTime localStart(first, QTime(0, 0));
+    const QDateTime localEnd(last.addDays(1), QTime(0, 0));
     m_startUtc = localStart.toUTC().toString(Qt::ISODateWithMs);
     m_endUtc = localEnd.toUTC().toString(Qt::ISODateWithMs);
 }

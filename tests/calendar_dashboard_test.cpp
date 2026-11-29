@@ -7,6 +7,7 @@
 #include "storage/schema_migrator.h"
 
 #include <QDateTime>
+#include <QTimeZone>
 #include <QSignalSpy>
 #include <QSqlDatabase>
 #include <QTime>
@@ -82,7 +83,7 @@ private slots:
 
 void CalendarDashboardTest::injectedClockUsesExplicitLocalZoneForDateOnlyTasks()
 {
-    const QDateTime instantUtc(QDate(2026, 10, 18), QTime(22, 30), Qt::UTC);
+    const QDateTime instantUtc(QDate(2026, 10, 18), QTime(22, 30), QTimeZone::utc());
     const QTimeZone localZone = QTimeZone::fromSecondsAheadOfUtc(3 * 60 * 60);
     QVERIFY(localZone.isValid());
     const FixedClock clock(instantUtc, localZone);

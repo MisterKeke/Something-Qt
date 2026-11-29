@@ -144,6 +144,8 @@ set_tests_properties(SomethingQtApplicationCommandTests SomethingQtTerminalOutpu
 
 add_executable(SomethingQtLifecycleTests
     lifecycle_error_test.cpp
+    ../src/controllers/file_explorer_controller.cpp
+    ../src/models/file_explorer_model.cpp
     ../src/application/application_lifecycle.cpp
     ../src/application/application_service_graph.cpp
     ../src/application/capability_registry.cpp
@@ -155,6 +157,7 @@ add_executable(SomethingQtLifecycleTests
     ../src/providers/provider_policy.cpp
     ../src/providers/provider_response_cache.cpp
     ../src/services/bounded_worker_pool.cpp
+    ../src/services/file_explorer_service.cpp
     ../src/domain/task_history.cpp
     ../src/domain/task_scheduling.cpp
     ../src/storage/schema_migrator.cpp
