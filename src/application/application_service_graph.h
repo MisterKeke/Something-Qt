@@ -92,6 +92,7 @@ private:
     void onNetworkThreadFinished();
     void onStorageThreadFinished();
     void onStorageOperationFinished(storage::StorageReply reply);
+    bool isOperationRouted(OperationId id) const;
     void maybeAdvanceShutdown();
     void setShutdownPhase(QString phase);
     QString makeConnectionName() const;

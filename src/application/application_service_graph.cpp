@@ -258,6 +258,13 @@ bool ApplicationServiceGraph::acceptsResult(OperationId id) const
     return m_operations.acceptsResult(id);
 }
 
+bool ApplicationServiceGraph::isOperationRouted(OperationId id) const
+{
+    return m_cpuOperationIds.contains(id.value)
+        || m_networkOperationIds.contains(id.value)
+        || m_storageOperationIds.contains(id.value);
+}
+
 bool ApplicationServiceGraph::submitExpensive(const OperationContext &operation,
                                               services::BoundedWorkerPool::Work work)
 {
@@ -265,11 +272,7 @@ bool ApplicationServiceGraph::submitExpensive(const OperationContext &operation,
     if (!operation.isValid()) {
         return false;
     }
-    if (m_cpuOperationIds.contains(operation.id.value) ||
-        m_networkOperationIds.contains(operation.id.value) ||
-        m_storageOperationIds.contains(operation.id.value)) {
-        return false;
-    }
+    if (isOperationRouted(operation.id)) return false;
     if (m_lifecycle.state() != ApplicationLifecycle::State::Running ||
         !m_operations.acceptsResult(operation.id)) {
         m_operations.finish(operation.id, something::domain::AppError::cancelled());
@@ -299,9 +302,7 @@ bool ApplicationServiceGraph::submitExpensiveValue(const OperationContext &opera
 {
     Q_ASSERT(QThread::currentThread() == thread());
     if (!operation.isValid()) return false;
-    if (m_cpuOperationIds.contains(operation.id.value) ||
-        m_networkOperationIds.contains(operation.id.value) ||
-        m_storageOperationIds.contains(operation.id.value)) return false;
+    if (isOperationRouted(operation.id)) return false;
     if (m_lifecycle.state() != ApplicationLifecycle::State::Running ||
         !m_operations.acceptsResult(operation.id)) {
         m_operations.finish(operation.id, something::domain::AppError::cancelled());
@@ -331,11 +332,7 @@ bool ApplicationServiceGraph::submitStorage(const OperationContext &operation,
     if (!operation.isValid()) {
         return false;
     }
-    if (m_cpuOperationIds.contains(operation.id.value)
-        || m_networkOperationIds.contains(operation.id.value)
-        || m_storageOperationIds.contains(operation.id.value)) {
-        return false;
-    }
+    if (isOperationRouted(operation.id)) return false;
     if (m_lifecycle.state() != ApplicationLifecycle::State::Running
         || !m_operations.acceptsResult(operation.id)) {
         m_operations.finish(operation.id, something::domain::AppError::cancelled());
@@ -386,11 +383,7 @@ bool ApplicationServiceGraph::requestHttps(const OperationContext &operation,
     if (!operation.isValid()) {
         return false;
     }
-    if (m_cpuOperationIds.contains(operation.id.value) ||
-        m_networkOperationIds.contains(operation.id.value) ||
-        m_storageOperationIds.contains(operation.id.value)) {
-        return false;
-    }
+    if (isOperationRouted(operation.id)) return false;
     if (m_lifecycle.state() != ApplicationLifecycle::State::Running ||
         !m_operations.acceptsResult(operation.id)) {
         m_operations.finish(operation.id, something::domain::AppError::cancelled());

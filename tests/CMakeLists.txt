@@ -1,9 +1,9 @@
-# repositories.cpp implements all retained repositories in one translation
-# unit. Supply its domain dependencies to every storage-backed test, including
-# suites written before the newer Steam features. This remains test-only.
+# Retained repositories share this test-only library so storage-backed suites
+# compile the same implementations without duplicating their source lists.
 set(CMAKE_AUTORCC ON)
 add_library(SomethingQtTestRepositories STATIC
     ../src/storage/repositories.cpp
+    ../src/storage/currency_favorites_repository.cpp
     ../src/storage/automation_repository.cpp
     ../src/storage/application_usage_repository.cpp
     ../src/domain/automation_rules.cpp
