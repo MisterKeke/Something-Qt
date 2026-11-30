@@ -48,7 +48,8 @@ QImage WallpaperImageProvider::requestImage(const QString &id, QSize *size,
                                      QStringLiteral("webp")}) {
         const QString candidate = QDir(m_directory).filePath(id + QLatin1Char('.') + extension);
         const QFileInfo info(candidate);
-        if (info.isFile() && managedassets::managedAssetPath(m_profileDirectory, candidate)) {
+        if (info.isFile()
+            && services::managedassets::managedAssetPath(m_profileDirectory, candidate)) {
             path = candidate;
             break;
         }

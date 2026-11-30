@@ -41,7 +41,8 @@ QImage ApplicationIconImageProvider::requestImage(const QString &id, QSize *size
     }
     const QString path = QDir(m_directory).filePath(id);
     const QFileInfo file(path);
-    if (!file.isFile() || !managedassets::managedAssetPath(m_profileDirectory, path)) return {};
+    if (!file.isFile() || !services::managedassets::managedAssetPath(m_profileDirectory, path))
+        return {};
     QImageReader reader(path);
     reader.setAutoTransform(true);
     reader.setDecideFormatFromContent(true);

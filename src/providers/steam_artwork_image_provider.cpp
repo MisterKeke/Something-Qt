@@ -32,7 +32,7 @@ QImage SteamArtworkImageProvider::requestImage(const QString &id, QSize *size,
         QStringLiteral("^[1-9][0-9]{0,9}-[a-f0-9]{64}\\.(jpg|png|webp)$"));
     if (!valid.match(id).hasMatch()) return {};
 
-    if (!managedassets::managedAssetPath(m_profileDirectory, m_directory)) return {};
+    if (!services::managedassets::managedAssetPath(m_profileDirectory, m_directory)) return {};
 
     QSize target = requestedSize;
     if (!target.isValid() || target.isEmpty()) target = QSize(384, 216);
@@ -49,7 +49,8 @@ QImage SteamArtworkImageProvider::requestImage(const QString &id, QSize *size,
     }
 
     const QFileInfo file(QDir(m_directory).filePath(id));
-    if (!file.isFile() || !managedassets::managedAssetPath(m_profileDirectory, file.filePath())
+    if (!file.isFile()
+        || !services::managedassets::managedAssetPath(m_profileDirectory, file.filePath())
         || file.size() <= 0
         || file.size() > 2LL * 1024LL * 1024LL) return {};
     QFile content(file.filePath());

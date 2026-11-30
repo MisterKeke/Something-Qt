@@ -42,7 +42,7 @@ QImage SetupIconImageProvider::requestImage(const QString &id, QSize *size,
     const QFileInfo info(path);
     if (!info.exists() || !info.isFile() || info.size() <= 0 || info.size() > 5LL * 1024LL * 1024LL)
         return {};
-    if (!managedassets::managedAssetPath(m_profileDirectory, path)) return {};
+    if (!services::managedassets::managedAssetPath(m_profileDirectory, path)) return {};
     QImageReader reader(path);
     reader.setAutoTransform(true);
     QSize decode = reader.size();
