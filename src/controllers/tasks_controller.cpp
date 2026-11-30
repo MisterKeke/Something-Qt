@@ -7,7 +7,6 @@
 #include <QDate>
 #include <QCoreApplication>
 #include <QGuiApplication>
-#include <QMetaType>
 #include <QThread>
 #include <QUuid>
 
@@ -20,13 +19,6 @@ namespace {
 QVariantMap taskMapFrom(const QVariantMap &values)
 {
     return values.value(QStringLiteral("task")).toMap();
-}
-
-QString userError(domain::AppError error)
-{
-    if (error.category() == domain::ErrorCategory::Conflict)
-        return QStringLiteral("This task changed elsewhere. Keep your draft or load the latest task.");
-    return error.userMessage();
 }
 
 } // namespace
@@ -143,172 +135,6 @@ void TasksController::setPageVisible(bool visible)
         refresh();
     }
     emit stateChanged();
-}
-
-void TasksController::refresh()
-{
-    m_filterTimer.stop();
-    if (!m_ready || m_graph->lifecycle().state() != application::ApplicationLifecycle::State::Running)
-        return;
-    if (m_listOperationId != 0) {
-        m_graph->cancelOperation({m_listOperationId});
-        m_pending.remove(m_listOperationId);
-        m_listOperationId = 0;
-    }
-    const auto operation = m_graph->beginOperation(QStringLiteral("load tasks"),
-                                                    QStringLiteral("task-list"));
-    if (!operation.isValid()) return;
-    m_listOperationId = operation.id.value;
-    m_pending.insert(operation.id.value, {Action::List, 0});
-    m_loading = true;
-    setError({});
-    emit stateChanged();
-    const bool submitted = m_graph->submitStorage(operation,
-        services::TaskService::list(currentFilter(), m_pageSize));
-    if (!submitted && m_pending.contains(operation.id.value)) {
-        m_pending.remove(operation.id.value);
-        m_listOperationId = 0;
-        m_loading = false;
-        setError(QStringLiteral("Tasks could not be loaded."));
-        emit stateChanged();
-    }
-}
-
-void TasksController::setFilters(const QVariantMap &filters)
-{
-    if (m_listOperationId != 0) {
-        m_graph->cancelOperation({m_listOperationId});
-        m_pending.remove(m_listOperationId);
-        m_listOperationId = 0;
-        m_loading = false;
-    }
-    m_filters = filters;
-    m_pageOffset = 0;
-    m_hasMore = false;
-    m_reconcileNextList = false;
-    emit filtersChanged();
-    emit stateChanged();
-    m_filterTimer.start();
-}
-
-void TasksController::clearFilters()
-{
-    setFilters({
-        {QStringLiteral("query"), QString()},
-        {QStringLiteral("dateMode"), QStringLiteral("any")},
-        {QStringLiteral("exactDate"), QString()},
-        {QStringLiteral("dueFrom"), QString()},
-        {QStringLiteral("dueTo"), QString()},
-        {QStringLiteral("completion"), QStringLiteral("all")},
-        {QStringLiteral("priority"), QString()},
-        {QStringLiteral("difficulty"), QString()},
-        {QStringLiteral("tags"), QStringList{}},
-        {QStringLiteral("sort"), QStringLiteral("created_at")},
-        {QStringLiteral("direction"), QStringLiteral("desc")},
-    });
-}
-
-void TasksController::nextPage()
-{
-    if (!m_hasMore || m_loading) return;
-    m_pageOffset += m_pageSize;
-    emit stateChanged();
-    refresh();
-}
-
-void TasksController::previousPage()
-{
-    if (m_pageOffset <= 0 || m_loading) return;
-    m_pageOffset = std::max(0, m_pageOffset - m_pageSize);
-    emit stateChanged();
-    refresh();
-}
-
-storage::TaskFilter TasksController::currentFilter() const
-{
-    storage::TaskFilter filter;
-    filter.query = m_filters.value(QStringLiteral("query")).toString();
-    filter.completion = m_filters.value(QStringLiteral("completion"), QStringLiteral("all")).toString();
-    filter.priority = m_filters.value(QStringLiteral("priority")).toString();
-    filter.difficulty = m_filters.value(QStringLiteral("difficulty")).toString();
-    filter.tags = stringList(m_filters.value(QStringLiteral("tags")));
-    filter.sort = m_filters.value(QStringLiteral("sort"), QStringLiteral("created_at")).toString();
-    filter.direction = m_filters.value(QStringLiteral("direction"), QStringLiteral("desc")).toString();
-    filter.limit = m_pageSize + 1;
-    filter.offset = m_pageOffset;
-    const QString dateMode = m_filters.value(QStringLiteral("dateMode"), QStringLiteral("any")).toString();
-    const QDate today = m_clock->localDate();
-    if (dateMode == QStringLiteral("exact")) {
-        filter.dueDate = m_filters.value(QStringLiteral("exactDate")).toString();
-    } else if (dateMode == QStringLiteral("range")) {
-        filter.dueFrom = m_filters.value(QStringLiteral("dueFrom")).toString();
-        filter.dueTo = m_filters.value(QStringLiteral("dueTo")).toString();
-    } else if (dateMode == QStringLiteral("overdue")) {
-        filter.overdue = true;
-    } else if (dateMode == QStringLiteral("undated")) {
-        filter.undated = true;
-    } else if (dateMode == QStringLiteral("today")) {
-        filter.dueDate = today.toString(Qt::ISODate);
-    } else if (dateMode == QStringLiteral("tomorrow")) {
-        filter.dueDate = today.addDays(1).toString(Qt::ISODate);
-    } else if (dateMode == QStringLiteral("next7")) {
-        filter.dueFrom = today.toString(Qt::ISODate);
-        filter.dueTo = today.addDays(6).toString(Qt::ISODate);
-    }
-    return filter;
-}
-
-QStringList TasksController::stringList(const QVariant &value) const
-{
-    if (value.metaType().id() == QMetaType::QStringList) return value.toStringList();
-    if (value.metaType().id() == QMetaType::QVariantList) {
-        QStringList result;
-        for (const QVariant &item : value.toList()) result.push_back(item.toString());
-        return result;
-    }
-    const QString text = value.toString();
-    if (text.isEmpty()) return {};
-    QStringList result;
-    for (const QString &part : text.split(QLatin1Char(','))) result.push_back(part.trimmed());
-    return result;
-}
-
-storage::TaskInput TasksController::taskInput(const QVariantMap &draft) const
-{
-    storage::TaskInput input;
-    input.title = draft.value(QStringLiteral("title")).toString();
-    input.description = draft.value(QStringLiteral("description")).toString();
-    input.dueDate = draft.value(QStringLiteral("dueDate")).toString();
-    input.priority = draft.value(QStringLiteral("priority")).toString();
-    if (draft.contains(QStringLiteral("difficulty")))
-        input.difficulty = draft.value(QStringLiteral("difficulty")).toString();
-    if (draft.contains(QStringLiteral("tags")))
-        input.tags = stringList(draft.value(QStringLiteral("tags")));
-    if (draft.contains(QStringLiteral("subtasks"))) {
-        QVector<storage::SubtaskInput> subtasks;
-        for (const QVariant &value : draft.value(QStringLiteral("subtasks")).toList()) {
-            const QVariantMap row = value.toMap();
-            subtasks.push_back({row.value(QStringLiteral("id")).toLongLong(),
-                                row.value(QStringLiteral("title")).toString(),
-                                row.value(QStringLiteral("completed"), row.value(QStringLiteral("done"))).toBool()});
-        }
-        input.subtasks = std::move(subtasks);
-    }
-    if (draft.contains(QStringLiteral("automation"))) {
-        const QVariantMap value = draft.value(QStringLiteral("automation")).toMap();
-        storage::TaskAutomationInput automation;
-        automation.configured = value.value(QStringLiteral("configured")).toBool();
-        automation.enabled = value.value(QStringLiteral("enabled")).toBool();
-        automation.triggerType = value.value(QStringLiteral("triggerType"),
-            QStringLiteral("task_completed")).toString();
-        automation.actionType = value.value(QStringLiteral("actionType")).toString();
-        automation.targetId = value.value(QStringLiteral("targetId")).toLongLong();
-        automation.url = value.value(QStringLiteral("url")).toString();
-        automation.notificationMessage = value.value(QStringLiteral("notificationMessage")).toString();
-        automation.delayMs = value.value(QStringLiteral("delayMs")).toInt();
-        input.automation = std::move(automation);
-    }
-    return input;
 }
 
 void TasksController::toggleTask(qint64 id, bool completed)
@@ -491,24 +317,6 @@ void TasksController::saveTask(const QVariantMap &draft)
     }
 }
 
-void TasksController::loadTaskForEditor(qint64 id)
-{
-    if (!m_ready || id <= 0) {
-        emit editorTaskLoadFailed(id, QStringLiteral("Task automation settings could not be loaded."));
-        return;
-    }
-    const auto operation = m_graph->beginOperation(QStringLiteral("load task editor details"));
-    if (!operation.isValid()) {
-        emit editorTaskLoadFailed(id, QStringLiteral("Task automation settings could not be loaded."));
-        return;
-    }
-    m_pending.insert(operation.id.value, {Action::EditorLoad, id});
-    if (!m_graph->submitStorage(operation, services::TaskService::get(id))
-        && m_pending.remove(operation.id.value) > 0) {
-        emit editorTaskLoadFailed(id, QStringLiteral("Task automation settings could not be loaded."));
-    }
-}
-
 void TasksController::onSharedTaskCommitted(const QString &requestId,
                                             const QVariantMap &taskMap, bool created)
 {
@@ -584,37 +392,6 @@ void TasksController::deleteTask(qint64 id)
     }
 }
 
-void TasksController::reloadConflictTask()
-{
-    if (!m_ready || !m_editorConflict || m_conflictTaskId <= 0 || m_conflictReloading) return;
-    m_conflictReloading = true;
-    m_conflictReloadAvailable = false;
-    m_conflictReloadMessage.clear();
-    emit stateChanged();
-    const auto operation = m_graph->beginOperation(QStringLiteral("reload conflicting task"));
-    if (!operation.isValid()) { m_conflictReloading = false; emit stateChanged(); return; }
-    m_pending.insert(operation.id.value, {Action::ReloadConflict, m_conflictTaskId});
-    if (!m_graph->submitStorage(operation, services::TaskService::get(m_conflictTaskId))
-        && m_pending.contains(operation.id.value)) {
-        m_pending.remove(operation.id.value);
-        m_conflictReloading = false;
-        m_conflictReloadMessage = QStringLiteral("The latest task could not be loaded.");
-        emit stateChanged();
-    }
-}
-
-void TasksController::clearEditorState()
-{
-    if (m_editorSaving) return;
-    setEditorError({});
-    m_editorConflict = false;
-    m_conflictReloading = false;
-    m_conflictReloadAvailable = false;
-    m_conflictReloadMessage.clear();
-    m_conflictTaskId = 0;
-    emit stateChanged();
-}
-
 void TasksController::onStorageFinished(quint64 operationId, const QVariantMap &values,
                                         domain::AppError error)
 {
@@ -623,50 +400,17 @@ void TasksController::onStorageFinished(quint64 operationId, const QVariantMap &
     const PendingAction action = it.value();
     m_pending.erase(it);
     if (action.action == Action::List) {
-        if (m_listOperationId == operationId) m_listOperationId = 0;
-        m_loading = false;
-        if (error.isError()) {
-            setError(error.userMessage());
-        } else if (!error.isCancelled()) {
-            QVector<domain::Task> rows;
-            const QVariantList taskRows = values.value(QStringLiteral("tasks")).toList();
-            rows.reserve(taskRows.size());
-            for (const QVariant &row : taskRows)
-                rows.push_back(services::TaskService::fromVariantMap(row.toMap()));
-            m_model.setToday(m_clock->localDate());
-            if (m_reconcileNextList) m_model.reconcilePage(std::move(rows));
-            else m_model.replacePage(std::move(rows));
-            m_reconcileNextList = false;
-            m_hasMore = values.value(QStringLiteral("hasMore")).toBool();
-            setError({});
-        }
-        emit stateChanged();
+        handleListResult(operationId, values, error);
         return;
     }
 
     if (action.action == Action::ReloadConflict) {
-        m_conflictReloading = false;
-        if (error.isError()) {
-            m_conflictReloadAvailable = false;
-            m_conflictReloadMessage = error.category() == domain::ErrorCategory::NotFound
-                ? QStringLiteral("This task was deleted. Your draft is still available.")
-                : QStringLiteral("The latest task could not be loaded. Your draft is still available.");
-        } else if (!error.isCancelled()) {
-            m_conflictReloadAvailable = true;
-            m_conflictReloadMessage = QStringLiteral("The latest version is ready. Choose whether to replace your draft.");
-            emit conflictTaskLoaded(taskMapFrom(values));
-        }
-        emit stateChanged();
+        handleConflictReload(values, error);
         return;
     }
 
     if (action.action == Action::EditorLoad) {
-        if (error.isError())
-            emit editorTaskLoadFailed(action.taskId, error.category() == domain::ErrorCategory::NotFound
-                ? QStringLiteral("This task is no longer available.")
-                : QStringLiteral("Task automation settings could not be loaded."));
-        else if (!error.isCancelled())
-            emit editorTaskLoaded(taskMapFrom(values));
+        handleEditorLoad(action.taskId, values, error);
         return;
     }
 
@@ -706,26 +450,6 @@ void TasksController::onStorageFinished(quint64 operationId, const QVariantMap &
     }
     refreshAfterMutation();
     emit stateChanged();
-}
-
-void TasksController::handleMutationError(const PendingAction &action, domain::AppError error)
-{
-    const bool editorAction = action.action == Action::Create || action.action == Action::Update;
-    if (editorAction) {
-        setEditorError(userError(error));
-        if (action.action == Action::Update && error.category() == domain::ErrorCategory::Conflict) {
-            m_editorConflict = true;
-            m_conflictTaskId = action.taskId;
-            m_conflictReloadAvailable = false;
-            m_conflictReloadMessage.clear();
-        }
-    } else {
-        setError(userError(error));
-        if (error.category() == domain::ErrorCategory::Conflict) {
-            m_reconcileNextList = true;
-            refresh();
-        }
-    }
 }
 
 void TasksController::refreshAfterMutation()

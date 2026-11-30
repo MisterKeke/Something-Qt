@@ -500,43 +500,7 @@ void CurrencyController::onStorageFinished(quint64 id, const QVariantMap &values
     const Pending pending = pendingIt.value();
     m_pending.erase(pendingIt);
     if (pending.kind == Kind::LoadFavorites) {
-        if (id != m_favoritesLoadOperation) return;
-        m_favoritesLoadOperation = 0;
-        m_favoritesLoading = false;
-        if (error.isError()) {
-            m_favoritesError = errorText(error, QStringLiteral("Saved currency pairs could not be loaded."));
-            if (m_refreshAfterFavoriteLoad)
-                m_favorites.markAll(QStringLiteral("error"), m_favoritesError);
-            m_favoritesBusy = false;
-            emit favoritesChanged();
-            return;
-        }
-        QVariantList rows;
-        for (const QVariant &entry : values.value(QStringLiteral("favorites")).toList()) {
-            QVariantMap row = entry.toMap();
-            row.insert(QStringLiteral("found"), false);
-            row.insert(QStringLiteral("rateStatus"), QStringLiteral("idle"));
-            rows.push_back(row);
-        }
-        m_favorites.replace(rows);
-        emit favoritesChanged();
-        if (m_refreshAfterFavoriteLoad) {
-            const auto oldIds = m_favoriteRateOperations.values();
-            for (quint64 oldId : oldIds) cancelPending(oldId);
-            m_favoriteRateOperations.clear();
-            m_activeFavoriteRateRequests = 0;
-            m_waitingFavoriteRates.clear();
-            for (const QVariant &entry : std::as_const(rows)) {
-                const QVariantMap row = entry.toMap();
-                m_waitingFavoriteRates.enqueue({row.value(QStringLiteral("baseCode")).toString(),
-                                                row.value(QStringLiteral("quoteCode")).toString()});
-            }
-            m_favoritesBusy = !m_waitingFavoriteRates.isEmpty();
-            m_favorites.markAll(QStringLiteral("loading"));
-            dispatchFavoriteRates();
-        } else {
-            m_favoritesBusy = false;
-        }
+        handleFavoriteSnapshot(id, values, error);
         return;
     }
     if (pending.kind == Kind::AddFavorite || pending.kind == Kind::RemoveFavorite) {
@@ -560,6 +524,48 @@ void CurrencyController::onStorageFinished(quint64 id, const QVariantMap &values
     }
 }
 
+void CurrencyController::handleFavoriteSnapshot(
+    quint64 id, const QVariantMap &values, domain::AppError error)
+{
+    if (id != m_favoritesLoadOperation) return;
+    m_favoritesLoadOperation = 0;
+    m_favoritesLoading = false;
+    if (error.isError()) {
+        m_favoritesError = errorText(error, QStringLiteral("Saved currency pairs could not be loaded."));
+        if (m_refreshAfterFavoriteLoad)
+            m_favorites.markAll(QStringLiteral("error"), m_favoritesError);
+        m_favoritesBusy = false;
+        emit favoritesChanged();
+        return;
+    }
+    QVariantList rows;
+    for (const QVariant &entry : values.value(QStringLiteral("favorites")).toList()) {
+        QVariantMap row = entry.toMap();
+        row.insert(QStringLiteral("found"), false);
+        row.insert(QStringLiteral("rateStatus"), QStringLiteral("idle"));
+        rows.push_back(row);
+    }
+    m_favorites.replace(rows);
+    emit favoritesChanged();
+    if (m_refreshAfterFavoriteLoad) {
+        const auto oldIds = m_favoriteRateOperations.values();
+        for (quint64 oldId : oldIds) cancelPending(oldId);
+        m_favoriteRateOperations.clear();
+        m_activeFavoriteRateRequests = 0;
+        m_waitingFavoriteRates.clear();
+        for (const QVariant &entry : std::as_const(rows)) {
+            const QVariantMap row = entry.toMap();
+            m_waitingFavoriteRates.enqueue({row.value(QStringLiteral("baseCode")).toString(),
+                                            row.value(QStringLiteral("quoteCode")).toString()});
+        }
+        m_favoritesBusy = !m_waitingFavoriteRates.isEmpty();
+        m_favorites.markAll(QStringLiteral("loading"));
+        dispatchFavoriteRates();
+    } else {
+        m_favoritesBusy = false;
+    }
+}
+
 void CurrencyController::onHttpsFinished(quint64 id, const QByteArray &body,
                                          domain::AppError error)
 {
@@ -568,61 +574,94 @@ void CurrencyController::onHttpsFinished(quint64 id, const QByteArray &body,
     Pending pending = pendingIt.value();
     m_pending.erase(pendingIt);
     m_favoriteRateOperations.remove(id);
-    const bool favorite = pending.kind == Kind::FavoriteRequest;
-    if (pending.kind == Kind::SingleRequest && pending.generation != m_singleGeneration) return;
-    if (pending.kind == Kind::AllRequest && pending.generation != m_allGeneration) return;
-    if (pending.kind == Kind::ConversionRequest && pending.generation != m_conversionGeneration) return;
-    if (favorite && pending.generation != m_favoritesGeneration) return;
-
-    if (error.isError()) {
-        if (favorite) {
-            failFavoriteRequest(pending, error);
-        } else if (pending.kind == Kind::SingleRequest) {
-            setSingleFailure(error, QStringLiteral("The rate could not be loaded."));
-        } else if (pending.kind == Kind::AllRequest) {
-            setAllFailure(error, QStringLiteral("Rates could not be loaded."));
-        } else {
-            setConversionFailure(error, QStringLiteral("Conversion could not be completed."));
-        }
+    switch (pending.kind) {
+    case Kind::SingleRequest:
+        handlePairResponse(pending, body, error);
+        return;
+    case Kind::AllRequest:
+        handleAllRatesResponse(pending, body, error);
+        return;
+    case Kind::ConversionRequest:
+        handleConversionResponse(pending, body, error);
+        return;
+    case Kind::FavoriteRequest:
+        handleFavoriteRateResponse(pending, body, error);
+        return;
+    default:
         return;
     }
+}
 
-    if (favorite && body.isEmpty()) {
+void CurrencyController::handlePairResponse(
+    const Pending &pending, const QByteArray &body, domain::AppError error)
+{
+    if (pending.generation != m_singleGeneration) return;
+    if (error.isError()) {
+        setSingleFailure(error, QStringLiteral("The rate could not be loaded."));
+        return;
+    }
+    if (body.isEmpty()) {
+        const domain::CurrencyRate missing{pending.base, pending.quote, {}, 0.0, false};
+        m_singleResult = rateMap(missing);
+        m_singleLoading = false;
+        emit singleChanged();
+        return;
+    }
+    if (!submitParse(Kind::SingleParse, body, QStringLiteral("currency-single"), pending)) {
+        setSingleFailure(domain::AppError(domain::ErrorCategory::CapabilityUnavailable),
+                         QStringLiteral("The rate could not be parsed."));
+    }
+}
+
+void CurrencyController::handleAllRatesResponse(
+    const Pending &pending, const QByteArray &body, domain::AppError error)
+{
+    if (pending.generation != m_allGeneration) return;
+    if (error.isError()) {
+        setAllFailure(error, QStringLiteral("Rates could not be loaded."));
+        return;
+    }
+    if (!submitParse(Kind::AllParse, body, QStringLiteral("currency-all-rates"), pending)) {
+        setAllFailure(domain::AppError(domain::ErrorCategory::CapabilityUnavailable),
+                      QStringLiteral("Rates could not be parsed."));
+    }
+}
+
+void CurrencyController::handleConversionResponse(
+    const Pending &pending, const QByteArray &body, domain::AppError error)
+{
+    if (pending.generation != m_conversionGeneration) return;
+    if (error.isError()) {
+        setConversionFailure(error, QStringLiteral("Conversion could not be completed."));
+        return;
+    }
+    if (body.isEmpty()) {
+        const domain::CurrencyRate missing{pending.base, pending.quote, {}, 0.0, false};
+        m_conversionResult = rateMap(missing, pending.amount, true);
+        m_conversionLoading = false;
+        emit conversionChanged();
+        return;
+    }
+    if (!submitParse(Kind::ConversionParse, body, QStringLiteral("currency-conversion"), pending)) {
+        setConversionFailure(domain::AppError(domain::ErrorCategory::CapabilityUnavailable),
+                             QStringLiteral("Conversion could not be completed."));
+    }
+}
+
+void CurrencyController::handleFavoriteRateResponse(
+    const Pending &pending, const QByteArray &body, domain::AppError error)
+{
+    if (pending.generation != m_favoritesGeneration) return;
+    if (error.isError()) {
+        failFavoriteRequest(pending, error);
+        return;
+    }
+    if (body.isEmpty()) {
         completeFavoriteRate(pending, false, 0.0, {}, QStringLiteral("missing"));
         return;
     }
-    if (!favorite && (pending.kind == Kind::SingleRequest
-                      || pending.kind == Kind::ConversionRequest) && body.isEmpty()) {
-        domain::CurrencyRate missing{pending.base, pending.quote, {}, 0.0, false};
-        if (pending.kind == Kind::SingleRequest) {
-            m_singleResult = rateMap(missing);
-            m_singleLoading = false;
-            emit singleChanged();
-        } else {
-            m_conversionResult = rateMap(missing, pending.amount, true);
-            m_conversionLoading = false;
-            emit conversionChanged();
-        }
-        return;
-    }
-
-    Kind parseKind = Kind::SingleParse;
-    QString key = QStringLiteral("currency-single");
-    if (pending.kind == Kind::AllRequest) { parseKind = Kind::AllParse; key = QStringLiteral("currency-all-rates"); }
-    else if (pending.kind == Kind::ConversionRequest) { parseKind = Kind::ConversionParse; key = QStringLiteral("currency-conversion"); }
-    else if (favorite) { parseKind = Kind::FavoriteParse; key = favoriteFreshnessKey(pending.base, pending.quote); }
-    const quint64 parsedId = submitParse(parseKind, body, key, pending);
-    if (!parsedId) {
-        if (favorite) failFavoriteRequest(pending,
-            domain::AppError(domain::ErrorCategory::CapabilityUnavailable));
-        else if (pending.kind == Kind::AllRequest)
-            setAllFailure(domain::AppError(domain::ErrorCategory::CapabilityUnavailable),
-                          QStringLiteral("Rates could not be parsed."));
-        else if (pending.kind == Kind::ConversionRequest)
-            setConversionFailure(domain::AppError(domain::ErrorCategory::CapabilityUnavailable),
-                                 QStringLiteral("Conversion could not be completed."));
-        else setSingleFailure(domain::AppError(domain::ErrorCategory::CapabilityUnavailable),
-                              QStringLiteral("The rate could not be parsed."));
+    if (!submitParse(Kind::FavoriteParse, body, favoriteFreshnessKey(pending.base, pending.quote), pending)) {
+        failFavoriteRequest(pending, domain::AppError(domain::ErrorCategory::CapabilityUnavailable));
     }
 }
 
@@ -635,49 +674,73 @@ void CurrencyController::onValueJobFinished(quint64 id, const QVariantMap &value
     m_pending.erase(pendingIt);
     m_favoriteRateOperations.remove(id);
     if (pending.kind == Kind::SingleParse) {
-        if (pending.generation != m_singleGeneration) return;
-        m_singleLoading = false;
-        if (error.isError()) {
-            setSingleFailure(error, QStringLiteral("The rate could not be read."));
-            return;
-        }
-        m_singleResult = values;
-        m_singleError.clear();
-        emit singleChanged();
+        handlePairResult(pending, values, error);
     } else if (pending.kind == Kind::AllParse) {
-        if (pending.generation != m_allGeneration) return;
-        m_allLoading = false;
-        if (error.isError()) {
-            setAllFailure(error, QStringLiteral("Rates could not be read."));
-            return;
-        }
-        m_allBase = values.value(QStringLiteral("baseCode")).toString();
-        m_allDate = values.value(QStringLiteral("date")).toString();
-        m_allRates.replace(values.value(QStringLiteral("rows")).toList());
-        m_allError.clear();
-        emit allChanged();
+        handleAllRatesResult(pending, values, error);
     } else if (pending.kind == Kind::ConversionParse) {
-        if (pending.generation != m_conversionGeneration) return;
-        m_conversionLoading = false;
-        if (error.isError()) {
-            setConversionFailure(error, QStringLiteral("The conversion could not be read."));
-            return;
-        }
-        m_conversionResult = values;
-        m_conversionError.clear();
-        emit conversionChanged();
+        handleConversionResult(pending, values, error);
     } else if (pending.kind == Kind::FavoriteParse) {
-        if (pending.generation != m_favoritesGeneration) return;
-        if (error.isError()) {
-            failFavoriteRequest(pending, error);
-            return;
-        }
-        completeFavoriteRate(pending, values.value(QStringLiteral("found")).toBool(),
-                             values.value(QStringLiteral("rate")).toDouble(),
-                             values.value(QStringLiteral("date")).toString(),
-                             values.value(QStringLiteral("found")).toBool()
-                                 ? QStringLiteral("available") : QStringLiteral("missing"));
+        handleFavoriteRateResult(pending, values, error);
     }
+}
+
+void CurrencyController::handlePairResult(const Pending &pending, const QVariantMap &values,
+    domain::AppError error)
+{
+    if (pending.generation != m_singleGeneration) return;
+    m_singleLoading = false;
+    if (error.isError()) {
+        setSingleFailure(error, QStringLiteral("The rate could not be read."));
+        return;
+    }
+    m_singleResult = values;
+    m_singleError.clear();
+    emit singleChanged();
+}
+
+void CurrencyController::handleAllRatesResult(const Pending &pending, const QVariantMap &values,
+    domain::AppError error)
+{
+    if (pending.generation != m_allGeneration) return;
+    m_allLoading = false;
+    if (error.isError()) {
+        setAllFailure(error, QStringLiteral("Rates could not be read."));
+        return;
+    }
+    m_allBase = values.value(QStringLiteral("baseCode")).toString();
+    m_allDate = values.value(QStringLiteral("date")).toString();
+    m_allRates.replace(values.value(QStringLiteral("rows")).toList());
+    m_allError.clear();
+    emit allChanged();
+}
+
+void CurrencyController::handleConversionResult(const Pending &pending, const QVariantMap &values,
+    domain::AppError error)
+{
+    if (pending.generation != m_conversionGeneration) return;
+    m_conversionLoading = false;
+    if (error.isError()) {
+        setConversionFailure(error, QStringLiteral("The conversion could not be read."));
+        return;
+    }
+    m_conversionResult = values;
+    m_conversionError.clear();
+    emit conversionChanged();
+}
+
+void CurrencyController::handleFavoriteRateResult(const Pending &pending, const QVariantMap &values,
+    domain::AppError error)
+{
+    if (pending.generation != m_favoritesGeneration) return;
+    if (error.isError()) {
+        failFavoriteRequest(pending, error);
+        return;
+    }
+    completeFavoriteRate(pending, values.value(QStringLiteral("found")).toBool(),
+                         values.value(QStringLiteral("rate")).toDouble(),
+                         values.value(QStringLiteral("date")).toString(),
+                         values.value(QStringLiteral("found")).toBool()
+                             ? QStringLiteral("available") : QStringLiteral("missing"));
 }
 
 void CurrencyController::failFavoriteRequest(const Pending &pending, domain::AppError error)

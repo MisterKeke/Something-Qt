@@ -78,6 +78,7 @@ signals:
     void shutdownComplete();
 
 private:
+    bool admitOperationSubmission(const OperationContext &operation);
     static bool isValidProfileId(const QString &profileId);
     static QString resolveDataRoot(const QString &overridePath);
 

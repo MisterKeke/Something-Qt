@@ -1,5 +1,6 @@
 #include "wallpaper_image_provider.h"
 
+#include "image_sizing_p.h"
 #include "../services/managed_asset_path.h"
 
 #include <QDir>
@@ -9,7 +10,6 @@
 #include <QMutexLocker>
 #include <QRegularExpression>
 
-#include <algorithm>
 #include <utility>
 
 namespace something::providers {
@@ -29,10 +29,7 @@ QImage WallpaperImageProvider::requestImage(const QString &id, QSize *size,
     static const QRegularExpression idPattern(QStringLiteral("^[a-f0-9]{32}$"));
     if (!idPattern.match(id).hasMatch()) return {};
 
-    QSize target = requestedSize;
-    if (!target.isValid() || target.isEmpty()) target = QSize(1920, 1080);
-    target.setWidth(std::clamp(target.width(), 1, 2560));
-    target.setHeight(std::clamp(target.height(), 1, 1600));
+    const QSize target = image_sizing::boundedTarget(requestedSize, QSize(1920, 1080), QSize(2560, 1600));
     const QString cacheKey = id + QLatin1Char(':')
         + QString::number(target.width()) + QLatin1Char('x') + QString::number(target.height());
     {
@@ -60,17 +57,12 @@ QImage WallpaperImageProvider::requestImage(const QString &id, QSize *size,
     reader.setAutoTransform(true);
     const QSize originalSize = reader.size();
     if (!originalSize.isValid() || originalSize.isEmpty()) return {};
-    QSize scaled = originalSize;
-    scaled.scale(target, Qt::KeepAspectRatio);
-    scaled.setWidth(std::clamp(scaled.width(), 1, target.width()));
-    scaled.setHeight(std::clamp(scaled.height(), 1, target.height()));
-    reader.setScaledSize(scaled);
+    reader.setScaledSize(image_sizing::boundedDecodeSize(originalSize, target));
     QImage image = reader.read();
     if (image.isNull()) return {};
     if (size) *size = originalSize.isValid() ? originalSize : image.size();
 
-    const int costKiB = std::max(1, static_cast<int>(
-        (static_cast<qint64>(image.width()) * image.height() * 4 + 1023) / 1024));
+    const int costKiB = image_sizing::rgbaCostKiB(image);
     {
         QMutexLocker lock(&m_cacheMutex);
         m_cache.insert(cacheKey, new QImage(image), costKiB);

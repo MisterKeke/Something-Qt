@@ -70,6 +70,7 @@ signals:
     void releaseRefreshCommitted(const QVariantMap &previous, const QVariantMap &current);
 
 private:
+    static QString releaseArtworkFilename(const QVariantMap &release);
     enum class Kind { Snapshot, AddNetwork, AddParse, AddInsert, Delete,
                       RefreshNetwork, RefreshParse, RefreshCommit, DateChangeAcknowledge,
                       ArtworkNetwork, ArtworkStage, ArtworkSave };
@@ -94,6 +95,10 @@ private:
 
     void onLifecycleChanged(application::ApplicationLifecycle::State state);
     void onStorageFinished(quint64 id, const QVariantMap &values, domain::AppError error);
+    void handleRefreshSnapshot(const Pending &pending, const QVariantMap &values,
+        domain::AppError error);
+    void handleSnapshot(const QVariantMap &values,
+        domain::AppError error);
     void onHttpsFinished(quint64 id, const QByteArray &body, domain::AppError error);
     void onValueJobFinished(quint64 id, const QVariantMap &values, domain::AppError error);
     quint64 submitStorage(Kind kind, storage::StorageCommand command, Pending pending);

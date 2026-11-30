@@ -6,6 +6,7 @@
 #include "providers/steam_release_provider.h"
 #include "providers/steam_artwork_image_provider.h"
 #include "services/calendar_service.h"
+#include "services/steam_artwork_cleanup.h"
 #include "services/steam_artwork_store.h"
 #include "services/steam_release_service.h"
 #include "services/steam_service.h"
@@ -192,6 +193,7 @@ private slots:
     void steamPriceHistoryOrdersEqualTimestampsAndFiltersRanges();
     void steamPriceHistoryCoversRecordingMarketsCalculationsFailuresCancellationAndCascade();
     void artworkStoreStagesBoundedContentAndImageProviderLoadsById();
+    void artworkCleanupRequiresEveryOwnerLookupToSucceed();
     void modelExposesMissingFreeAndPaidStatesWithoutZeroFallback();
     void releaseProviderRequestsCanonicalSteamStoreAppIds();
     void releaseDateParsingRetainsPrecisionAndStatus();
@@ -1364,6 +1366,75 @@ void SteamFeatureTest::artworkStoreStagesBoundedContentAndImageProviderLoadsById
         profile.path(), staged.asset.filename, &staged.stagingFilename));
     services::SteamArtworkStore::finishDeletion(profile.path(), staged.stagingFilename);
     QVERIFY(services::SteamArtworkStore::imageSource(profile.path(), staged.asset.filename).isEmpty());
+}
+
+void SteamFeatureTest::artworkCleanupRequiresEveryOwnerLookupToSucceed()
+{
+    QTemporaryDir profile;
+    QVERIFY(profile.isValid());
+    const QByteArray image = QByteArray::fromBase64(
+        fixture(QStringLiteral("steam-artwork-1px.png.b64")).trimmed());
+    QVERIFY(!image.isEmpty());
+
+    const QString connection = QStringLiteral("steam-artwork-ownership-")
+        + QUuid::createUuid().toString(QUuid::WithoutBraces);
+    auto database = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
+    database.setDatabaseName(QStringLiteral(":memory:"));
+    QVERIFY(database.open());
+    {
+        const QList<QPair<QString, QString>> owners{
+            {QStringLiteral("steam_game_images"), QStringLiteral("filename")},
+            {QStringLiteral("steam_release_follows"), QStringLiteral("artwork_filename")},
+            {QStringLiteral("steam_game_update_follows"), QStringLiteral("artwork_filename")},
+            {QStringLiteral("steam_game_catalog"), QStringLiteral("artwork_filename")},
+        };
+        QSqlQuery query(database);
+        for (const auto &[table, column] : owners)
+            QVERIFY(query.exec(QStringLiteral("CREATE TABLE %1 (%2 TEXT)").arg(table, column)));
+
+        storage::StorageRepositories repositories(database);
+        services::StagedSteamArtwork artwork;
+        QVERIFY(!services::SteamArtworkStore::stageResponse(
+            profile.path(), 12345, image, {}, &artwork).isError());
+        bool installedNewFile = false;
+        QVERIFY(services::SteamArtworkStore::install(profile.path(), artwork, &installedNewFile));
+        QVERIFY(installedNewFile);
+        const auto exists = [&] {
+            return !services::SteamArtworkStore::imageSource(profile.path(), artwork.asset.filename).isEmpty();
+        };
+        QVERIFY(exists());
+
+        for (const auto &[table, column] : owners) {
+            QVERIFY(query.prepare(QStringLiteral("INSERT INTO %1 (%2) VALUES (?)").arg(table, column)));
+            query.addBindValue(artwork.asset.filename);
+            QVERIFY(query.exec());
+            services::removeArtworkIfUnowned(profile.path(), artwork.asset.filename, repositories);
+            QVERIFY(exists());
+            services::removeInstalledArtworkIfUnowned(profile.path(), artwork, true, repositories);
+            QVERIFY(exists());
+            QVERIFY(query.exec(QStringLiteral("DELETE FROM %1").arg(table)));
+        }
+
+        QVERIFY(query.exec(QStringLiteral("DROP TABLE steam_game_catalog")));
+        services::removeArtworkIfUnowned(profile.path(), artwork.asset.filename, repositories);
+        QVERIFY(exists());
+        services::removeInstalledArtworkIfUnowned(profile.path(), artwork, true, repositories);
+        QVERIFY(exists());
+
+        QVERIFY(query.exec(QStringLiteral("CREATE TABLE steam_game_catalog (artwork_filename TEXT)")));
+        services::removeInstalledArtworkIfUnowned(profile.path(), artwork, false, repositories);
+        QVERIFY(exists());
+        services::removeArtworkIfUnowned(profile.path(), artwork.asset.filename, repositories);
+        QVERIFY(!exists());
+
+        QVERIFY(!services::SteamArtworkStore::stageResponse(
+            profile.path(), 12345, image, {}, &artwork).isError());
+        QVERIFY(services::SteamArtworkStore::install(profile.path(), artwork, &installedNewFile));
+        QVERIFY(installedNewFile);
+        services::removeInstalledArtworkIfUnowned(profile.path(), artwork, installedNewFile, repositories);
+        QVERIFY(!exists());
+    }
+    closeDatabase(&database, connection);
 }
 
 void SteamFeatureTest::modelExposesMissingFreeAndPaidStatesWithoutZeroFallback()

@@ -137,6 +137,22 @@ private:
     void onLifecycleChanged(application::ApplicationLifecycle::State state);
     void onStorageFinished(quint64 operationId, const QVariantMap &values,
                            domain::AppError error);
+    static services::BoundedWorkerPool::ValueResult decodeMediaResponse(const QByteArray &body);
+    static services::BoundedWorkerPool::ValueResult parseChannelContent(
+        const Pending &pending, const QByteArray &body,
+        const application::CancellationToken &cancellation);
+    void releaseMediaRequestSlot(bool wasMediaRequest);
+    void publishMedia(const Pending &pending, const QVariantMap &values);
+    void handleMediaResponse(Pending pending, const QByteArray &body, domain::AppError error);
+    void handleNewsContent(const Pending &pending, const QVariantMap &values,
+        domain::AppError error);
+    void handleNewsResponse(Pending pending, const QByteArray &body, domain::AppError error);
+    void handleNewsCommit(const Pending &pending, domain::AppError error);
+    void handleNewsPlan(const Pending &pending, const QVariantMap &values,
+        domain::AppError error);
+    void handleChannelContent(const Pending &pending, const QVariantMap &values,
+        domain::AppError error);
+    void handleChannelResponse(Pending pending, const QByteArray &body, domain::AppError error);
     void onHttpsFinished(quint64 operationId, const QByteArray &body,
                          domain::AppError error);
     void onValueJobFinished(quint64 operationId, const QVariantMap &values,

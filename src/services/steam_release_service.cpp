@@ -1,5 +1,7 @@
 #include "steam_release_service.h"
 
+#include "steam_artwork_cleanup.h"
+
 #include "../domain/steam_game.h"
 
 #include <QVariantList>
@@ -14,50 +16,6 @@ storage::StorageReply failed(domain::AppError error)
     storage::StorageReply reply;
     reply.error = error;
     return reply;
-}
-
-void removeArtworkIfUnowned(const QString &profileDirectory, const QString &filename,
-                            storage::SteamRepository &steam,
-                            storage::SteamReleaseRepository &steamReleases,
-                            storage::SteamGameUpdatesRepository &gameUpdates,
-                            storage::SteamGameCatalogRepository &catalog)
-{
-    if (filename.isEmpty()) return;
-    const auto priceOwner = steam.hasArtworkFilename(filename);
-    if (!priceOwner.succeeded() || priceOwner.value) return;
-    const auto releaseOwner = steamReleases.hasArtworkFilename(filename);
-    if (!releaseOwner.succeeded() || releaseOwner.value) return;
-    const auto updatesOwner = gameUpdates.hasArtworkFilename(filename);
-    if (!updatesOwner.succeeded() || updatesOwner.value) return;
-    const auto catalogOwner = catalog.hasArtworkFilename(filename);
-    if (!catalogOwner.succeeded() || catalogOwner.value) return;
-    QString originalPath;
-    QString stagedPath;
-    if (SteamArtworkStore::stageDeletion(profileDirectory, filename, &stagedPath,
-                                         &originalPath)
-        && !stagedPath.isEmpty()) {
-        SteamArtworkStore::finishDeletion(profileDirectory, stagedPath);
-    }
-}
-
-void removeInstalledIfUnowned(const QString &profileDirectory,
-                              const StagedSteamArtwork &artwork,
-                              bool installedNewFile,
-                              storage::SteamRepository &steam,
-                              storage::SteamReleaseRepository &steamReleases,
-                              storage::SteamGameUpdatesRepository &gameUpdates,
-                              storage::SteamGameCatalogRepository &catalog)
-{
-    if (!installedNewFile) return;
-    const auto releaseOwner = steamReleases.hasArtworkFilename(artwork.asset.filename);
-    if (!releaseOwner.succeeded() || releaseOwner.value) return;
-    const auto priceOwner = steam.hasArtworkFilename(artwork.asset.filename);
-    if (!priceOwner.succeeded() || priceOwner.value) return;
-    const auto updatesOwner = gameUpdates.hasArtworkFilename(artwork.asset.filename);
-    if (!updatesOwner.succeeded() || updatesOwner.value) return;
-    const auto catalogOwner = catalog.hasArtworkFilename(artwork.asset.filename);
-    if (!catalogOwner.succeeded() || catalogOwner.value) return;
-    SteamArtworkStore::removeInstalledIfNew(profileDirectory, artwork, true);
 }
 
 bool validStagedArtwork(const StagedSteamArtwork &artwork)
@@ -182,8 +140,7 @@ storage::StorageCommand SteamReleaseService::applyRefresh(
                     && !oldRelease.artwork.cachedFilename.isEmpty()) {
                     removeArtworkIfUnowned(profileDirectory,
                                            oldRelease.artwork.cachedFilename,
-                                           repositories.steam, repositories.steamReleases,
-                                           repositories.gameUpdates, repositories.steamCatalog);
+                                           repositories);
                     break;
                 }
             }
@@ -215,8 +172,7 @@ storage::StorageCommand SteamReleaseService::removeRelease(QString profileDirect
         const auto removed = repositories.steamReleases.remove(appId);
         if (!removed.succeeded()) return failed(removed.error);
         removeArtworkIfUnowned(profileDirectory, existing.value.artwork.cachedFilename,
-                               repositories.steam, repositories.steamReleases,
-                               repositories.gameUpdates, repositories.steamCatalog);
+                               repositories);
         storage::StorageReply reply;
         reply.values.insert(QStringLiteral("deletedAppId"), appId);
         return reply;
@@ -269,9 +225,8 @@ storage::StorageCommand SteamReleaseService::saveArtwork(
         }
         if (cancelled()) {
             SteamArtworkStore::discard(profileDirectory, artwork);
-            removeInstalledIfUnowned(profileDirectory, artwork, installedNewFile,
-                                     repositories.steam, repositories.steamReleases,
-                                     repositories.gameUpdates, repositories.steamCatalog);
+            removeInstalledArtworkIfUnowned(profileDirectory, artwork, installedNewFile,
+                                     repositories);
             return failed(domain::AppError::cancelled());
         }
 
@@ -283,16 +238,14 @@ storage::StorageCommand SteamReleaseService::saveArtwork(
             appId, expectedSourceUrl, cached);
         if (!saved.succeeded()) {
             SteamArtworkStore::discard(profileDirectory, artwork);
-            removeInstalledIfUnowned(profileDirectory, artwork, installedNewFile,
-                                     repositories.steam, repositories.steamReleases,
-                                     repositories.gameUpdates, repositories.steamCatalog);
+            removeInstalledArtworkIfUnowned(profileDirectory, artwork, installedNewFile,
+                                     repositories);
             return failed(saved.error);
         }
         SteamArtworkStore::discard(profileDirectory, artwork);
         if (existing.value.artwork.cachedFilename != artwork.asset.filename) {
             removeArtworkIfUnowned(profileDirectory, existing.value.artwork.cachedFilename,
-                                   repositories.steam, repositories.steamReleases,
-                                   repositories.gameUpdates, repositories.steamCatalog);
+                                   repositories);
         }
         const auto refreshed = repositories.steamReleases.get(appId);
         if (!refreshed.succeeded()) return failed(refreshed.error);

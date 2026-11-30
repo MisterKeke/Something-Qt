@@ -103,6 +103,9 @@ private:
     quint64 continuePending(quint64 previousId);
     void onLifecycleChanged(application::ApplicationLifecycle::State state);
     void onStorageFinished(quint64 id, const QVariantMap &values, domain::AppError error);
+    void publishApplicationList(quint64 id, const QVariantMap &values);
+    void prepareListAvailability(quint64 id, const QVariantMap &values);
+    void handleCategoriesResult(quint64 id, const QVariantMap &values);
     void onValueFinished(quint64 id, const QVariantMap &values, domain::AppError error);
     void fail(quint64 id, domain::AppError error, QString message = {});
     void succeed(quint64 id, QString notification = {});

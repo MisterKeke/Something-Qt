@@ -135,8 +135,16 @@ private:
     void maybeFinishShutdownPreparation();
     static domain::AutomationRule ruleFromMap(const QVariantMap &map);
     static QVariantMap ruleToMap(const domain::AutomationRule &rule);
+
+    struct ExecutionResult {
+        QString status;
+        QString errorMessage;
+    };
+    static ExecutionResult projectExecutionResult(
+        const QString &status, const QString &message, domain::AppError persistenceError);
     static domain::AutomationEvent taskEvent(const QString &eventId,
-        const QVariantMap &task, const QString &type, const QString &timestampUtc);
+        const QVariantMap &task, const QString &type, const QDateTime &occurredAtUtc);
+    static QDateTime taskEventTime(const QString &timestampUtc);
     static QString utcNow();
 
 private slots:

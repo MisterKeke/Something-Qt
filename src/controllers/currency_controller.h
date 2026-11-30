@@ -83,7 +83,24 @@ private:
 
     void onLifecycleState(application::ApplicationLifecycle::State state);
     void onStorageFinished(quint64 id, const QVariantMap &values, domain::AppError error);
+    void handleFavoriteSnapshot(quint64 id, const QVariantMap &values, domain::AppError error);
+    void handleFavoriteRateResult(const Pending &pending, const QVariantMap &values,
+        domain::AppError error);
+    void handleConversionResult(const Pending &pending, const QVariantMap &values,
+        domain::AppError error);
+    void handleAllRatesResult(const Pending &pending, const QVariantMap &values,
+        domain::AppError error);
+    void handlePairResult(const Pending &pending, const QVariantMap &values,
+        domain::AppError error);
     void onHttpsFinished(quint64 id, const QByteArray &body, domain::AppError error);
+    void handlePairResponse(
+        const Pending &pending, const QByteArray &body, domain::AppError error);
+    void handleAllRatesResponse(
+        const Pending &pending, const QByteArray &body, domain::AppError error);
+    void handleConversionResponse(
+        const Pending &pending, const QByteArray &body, domain::AppError error);
+    void handleFavoriteRateResponse(
+        const Pending &pending, const QByteArray &body, domain::AppError error);
     void onValueJobFinished(quint64 id, const QVariantMap &values, domain::AppError error);
     quint64 submitStorage(Kind kind, storage::StorageCommand command,
                           QString freshnessKey, QString base = {}, QString quote = {});

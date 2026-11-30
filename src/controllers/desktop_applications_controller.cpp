@@ -5,9 +5,6 @@
 #include "../services/desktop_applications_service.h"
 
 #include <QFileInfo>
-#include <QBuffer>
-#include <QImage>
-#include <QIODevice>
 #include <QThread>
 
 #include <optional>
@@ -32,29 +29,12 @@ QString safeError(domain::AppError error, const QString &fallback)
     }
 }
 
-QVariantMap stagedIconMap(const services::StagedDesktopAppIcon &icon)
-{
-    return {{QStringLiteral("filename"), icon.asset.filename},
-            {QStringLiteral("mimeType"), icon.asset.mimeType},
-            {QStringLiteral("byteSize"), icon.asset.byteSize},
-            {QStringLiteral("stagingFilename"), icon.stagingFilename}};
-}
-
 services::StagedDesktopAppIcon stagedIconFromMap(const QVariantMap &map)
 {
     return {{map.value(QStringLiteral("filename")).toString(),
              map.value(QStringLiteral("mimeType")).toString(),
              map.value(QStringLiteral("byteSize")).toLongLong()},
             map.value(QStringLiteral("stagingFilename")).toString()};
-}
-
-QString iconDataUrl(const QImage &image)
-{
-    if (image.isNull()) return {};
-    QByteArray bytes;
-    QBuffer buffer(&bytes);
-    if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG")) return {};
-    return QStringLiteral("data:image/png;base64,%1").arg(QString::fromLatin1(bytes.toBase64()));
 }
 
 } // namespace
@@ -190,106 +170,6 @@ void DesktopApplicationsController::setPageVisible(bool visible)
         loadCategories();
     }
     emit stateChanged();
-}
-
-void DesktopApplicationsController::reload()
-{
-    if (!m_ready || !m_pageVisible) return;
-    if (m_listOperation) {
-        const quint64 old = m_listOperation;
-        m_listOperation = 0;
-        m_pending.remove(old);
-        m_graph->cancelOperation({old});
-    }
-    const QString listFallback = m_applicationFilter == ApplicationFilter::Category
-        ? QStringLiteral("That category no longer exists.") : QString();
-    const auto operation = begin(Kind::List, QStringLiteral("list saved applications"),
-                                 0, false, listFallback);
-    if (!operation.isValid()) return;
-    m_listOperation = operation.id.value;
-    m_loading = true;
-    m_errorMessage.clear();
-    emit stateChanged();
-    storage::StorageCommand command;
-    if (m_applicationFilter == ApplicationFilter::Category)
-        command = services::DesktopApplicationsService::listByCategory(m_filterCategoryId);
-    else if (m_applicationFilter == ApplicationFilter::Uncategorized)
-        command = services::DesktopApplicationsService::listUncategorized();
-    else
-        command = services::DesktopApplicationsService::list();
-    submitStorage(operation.id.value, std::move(command));
-}
-
-void DesktopApplicationsController::loadAllApplications()
-{
-    m_applicationFilter = ApplicationFilter::All;
-    m_filterCategoryId = 0;
-    reload();
-}
-
-void DesktopApplicationsController::loadApplicationTargets()
-{
-    m_applicationTargetsRequested = true;
-    if (!m_ready) return;
-    m_applicationTargetsRequested = false;
-    m_applicationFilter = ApplicationFilter::All;
-    m_filterCategoryId = 0;
-    if (m_listOperation) {
-        const quint64 previous = m_listOperation;
-        m_listOperation = 0;
-        m_pending.remove(previous);
-        m_graph->cancelOperation({previous});
-    }
-    const auto operation = begin(Kind::List, QStringLiteral("load saved application targets"));
-    if (!operation.isValid()) return;
-    m_listOperation = operation.id.value;
-    m_loading = true;
-    m_errorMessage.clear();
-    emit stateChanged();
-    submitStorage(operation.id.value, services::DesktopApplicationsService::list());
-}
-
-void DesktopApplicationsController::loadCategories()
-{
-    if (!m_ready || !m_pageVisible) return;
-    if (m_categoriesOperation) {
-        const quint64 old = m_categoriesOperation;
-        m_categoriesOperation = 0;
-        m_pending.remove(old);
-        m_graph->cancelOperation({old});
-    }
-    const auto operation = begin(Kind::CategoriesList, QStringLiteral("list application categories"));
-    if (!operation.isValid()) return;
-    m_categoriesOperation = operation.id.value;
-    m_categoriesLoading = true;
-    emit stateChanged();
-    submitStorage(operation.id.value, services::DesktopApplicationsService::listCategories());
-}
-
-void DesktopApplicationsController::loadApplicationsByCategory(qint64 categoryId)
-{
-    if (categoryId <= 0) {
-        setError(QStringLiteral("Choose a valid application category."));
-        return;
-    }
-    m_applicationFilter = ApplicationFilter::Category;
-    m_filterCategoryId = categoryId;
-    reload();
-}
-
-int DesktopApplicationsController::totalApplicationsCount() const
-{
-    int count = m_uncategorizedCount;
-    for (int row = 0; row < m_categories.count(); ++row)
-        count += m_categories.rowAt(row).value(QStringLiteral("applicationCount")).toInt();
-    return count;
-}
-
-void DesktopApplicationsController::loadUncategorizedApplications()
-{
-    m_applicationFilter = ApplicationFilter::Uncategorized;
-    m_filterCategoryId = 0;
-    reload();
 }
 
 void DesktopApplicationsController::createCategory(QString name, QString description,
@@ -450,18 +330,6 @@ void DesktopApplicationsController::relocateApplication(qint64 id, QString selec
         });
 }
 
-void DesktopApplicationsController::launchApplication(qint64 id)
-{
-    if (m_busy || !m_ready) return;
-    if (!supported()) {
-        setError(QStringLiteral("Saved application launching is supported only on Windows."));
-        return;
-    }
-    const auto operation = begin(Kind::LaunchGet, QStringLiteral("launch saved application"), id,
-        true, QStringLiteral("This executable is unavailable. Locate its current .exe file."));
-    if (operation.isValid()) submitStorage(operation.id.value, services::DesktopApplicationsService::get(id));
-}
-
 void DesktopApplicationsController::importIcon(qint64 id, QString selectedPath)
 {
     if (m_busy || !m_ready) return;
@@ -506,11 +374,7 @@ void DesktopApplicationsController::onStorageFinished(quint64 id, const QVariant
         return;
     }
     if (it->kind == Kind::CategoriesList) {
-        m_categories.replace(values.value(QStringLiteral("categories")).toList());
-        m_uncategorizedCount = values.value(QStringLiteral("uncategorizedCount")).toInt();
-        m_categoriesLoading = false;
-        m_categoriesOperation = 0;
-        succeed(id);
+        handleCategoriesResult(id, values);
         return;
     }
     switch (it->kind) {
@@ -528,34 +392,9 @@ void DesktopApplicationsController::onStorageFinished(quint64 id, const QVariant
     }
     const QVariantMap record = values.value(QStringLiteral("application")).toMap();
     switch (it->kind) {
-    case Kind::List: {
-        it->kind = Kind::ListAvailability;
-        const QVariantList rows = values.value(QStringLiteral("applications")).toList();
-        auto *native = m_platform;
-        submitValue(id, [rows, native](const application::CancellationToken &cancellation) {
-            services::BoundedWorkerPool::ValueResult result;
-            QVariantList updated;
-            updated.reserve(rows.size());
-            for (const QVariant &item : rows) {
-                if (cancellation.isCancellationRequested()) {
-                    result.error = domain::AppError::cancelled();
-                    return result;
-                }
-                QVariantMap row = item.toMap();
-                QString resolved;
-                const bool available = native->resolveExecutable(
-                    row.value(QStringLiteral("executablePath")).toString(), &resolved).category()
-                        == domain::ErrorCategory::None;
-                row.insert(QStringLiteral("available"), available);
-                row.insert(QStringLiteral("nativeIconDataUrl"), available
-                    ? iconDataUrl(native->extractExecutableIcon(resolved, cancellation)) : QString());
-                updated.push_back(row);
-            }
-            result.values.insert(QStringLiteral("applications"), updated);
-            return result;
-        });
+    case Kind::List:
+        prepareListAvailability(id, values);
         return;
-    }
     case Kind::AddCommit:
     case Kind::Rename:
     case Kind::RelocateCommit:
@@ -632,11 +471,7 @@ void DesktopApplicationsController::onValueFinished(quint64 id, const QVariantMa
     }
     switch (it->kind) {
     case Kind::ListAvailability:
-        m_applications.replace(values.value(QStringLiteral("applications")).toList());
-        m_errorMessage.clear();
-        m_loading = false;
-        m_listOperation = 0;
-        succeed(id);
+        publishApplicationList(id, values);
         return;
     case Kind::AddPrepare: {
         it->selectedPath = values.value(QStringLiteral("path")).toString();
@@ -669,55 +504,6 @@ void DesktopApplicationsController::onValueFinished(quint64 id, const QVariantMa
         fail(id, domain::AppError(domain::ErrorCategory::Internal));
         return;
     }
-}
-
-void DesktopApplicationsController::startLaunch(quint64 id, QVariantMap record)
-{
-    auto *native = m_platform;
-    auto it = m_pending.find(id);
-    if (it == m_pending.cend()) return;
-    it->kind = Kind::LaunchRun;
-    submitValue(id, [record = std::move(record), native](const application::CancellationToken &cancellation) {
-        services::BoundedWorkerPool::ValueResult result;
-        result.error = services::DesktopApplicationsService::launchSavedRecord(
-            record, native, cancellation);
-        return result;
-    });
-}
-
-void DesktopApplicationsController::startIconImport(quint64 id, QVariantMap record)
-{
-    auto it = m_pending.find(id);
-    if (it == m_pending.end()) return;
-    it->kind = Kind::IconPrepare;
-    it->oldIconFilename = record.value(QStringLiteral("iconFilename")).toString();
-    const QString path = it->selectedPath;
-    const QString profile = m_graph->profileDirectory();
-    submitValue(id, [path, profile](const application::CancellationToken &cancellation) {
-        services::BoundedWorkerPool::ValueResult result;
-        services::StagedDesktopAppIcon icon;
-        result.error = services::DesktopAppIconStore::stageImport(path, profile, cancellation, &icon);
-        if (!result.error.isError()) result.values.insert(QStringLiteral("icon"), stagedIconMap(icon));
-        return result;
-    });
-}
-
-void DesktopApplicationsController::stageIconDeletion(quint64 id, QVariantMap record,
-                                                       bool deleteApplication)
-{
-    auto it = m_pending.find(id);
-    if (it == m_pending.end()) return;
-    it->oldIconFilename = record.value(QStringLiteral("iconFilename")).toString();
-    if (!it->oldIconFilename.isEmpty()
-        && !services::DesktopAppIconStore::stageDeletion(
-            m_graph->profileDirectory(), it->oldIconFilename, &it->stagedDeletion)) {
-        fail(id, domain::AppError(domain::ErrorCategory::Storage));
-        return;
-    }
-    it->kind = deleteApplication ? Kind::DeleteCommit : Kind::IconRemoveCommit;
-    submitStorage(id, deleteApplication
-        ? services::DesktopApplicationsService::remove(it->applicationId)
-        : services::DesktopApplicationsService::removeIcon(it->applicationId));
 }
 
 void DesktopApplicationsController::updateFromRecord(const QVariantMap &record)

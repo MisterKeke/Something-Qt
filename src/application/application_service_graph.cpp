@@ -265,19 +265,22 @@ bool ApplicationServiceGraph::isOperationRouted(OperationId id) const
         || m_storageOperationIds.contains(id.value);
 }
 
+bool ApplicationServiceGraph::admitOperationSubmission(const OperationContext &operation)
+{
+    if (!operation.isValid() || isOperationRouted(operation.id)) return false;
+    if (m_lifecycle.state() != ApplicationLifecycle::State::Running
+        || !m_operations.acceptsResult(operation.id)) {
+        m_operations.finish(operation.id, something::domain::AppError::cancelled());
+        return false;
+    }
+    return true;
+}
+
 bool ApplicationServiceGraph::submitExpensive(const OperationContext &operation,
                                               services::BoundedWorkerPool::Work work)
 {
     Q_ASSERT(QThread::currentThread() == thread());
-    if (!operation.isValid()) {
-        return false;
-    }
-    if (isOperationRouted(operation.id)) return false;
-    if (m_lifecycle.state() != ApplicationLifecycle::State::Running ||
-        !m_operations.acceptsResult(operation.id)) {
-        m_operations.finish(operation.id, something::domain::AppError::cancelled());
-        return false;
-    }
+    if (!admitOperationSubmission(operation)) return false;
     if (!work) {
         const auto error = something::domain::AppError(
             something::domain::ErrorCategory::Validation);
@@ -301,13 +304,7 @@ bool ApplicationServiceGraph::submitExpensiveValue(const OperationContext &opera
                                                    services::BoundedWorkerPool::ValueWork work)
 {
     Q_ASSERT(QThread::currentThread() == thread());
-    if (!operation.isValid()) return false;
-    if (isOperationRouted(operation.id)) return false;
-    if (m_lifecycle.state() != ApplicationLifecycle::State::Running ||
-        !m_operations.acceptsResult(operation.id)) {
-        m_operations.finish(operation.id, something::domain::AppError::cancelled());
-        return false;
-    }
+    if (!admitOperationSubmission(operation)) return false;
     if (!work) {
         const auto error = something::domain::AppError(something::domain::ErrorCategory::Validation);
         m_operations.finish(operation.id, error);
@@ -329,15 +326,7 @@ bool ApplicationServiceGraph::submitStorage(const OperationContext &operation,
                                             storage::StorageCommand command)
 {
     Q_ASSERT(QThread::currentThread() == thread());
-    if (!operation.isValid()) {
-        return false;
-    }
-    if (isOperationRouted(operation.id)) return false;
-    if (m_lifecycle.state() != ApplicationLifecycle::State::Running
-        || !m_operations.acceptsResult(operation.id)) {
-        m_operations.finish(operation.id, something::domain::AppError::cancelled());
-        return false;
-    }
+    if (!admitOperationSubmission(operation)) return false;
     if (!command) {
         const auto error = something::domain::AppError(something::domain::ErrorCategory::Validation);
         m_operations.finish(operation.id, error);
@@ -380,15 +369,7 @@ bool ApplicationServiceGraph::requestHttps(const OperationContext &operation,
                                            providers::ProviderRequest request)
 {
     Q_ASSERT(QThread::currentThread() == thread());
-    if (!operation.isValid()) {
-        return false;
-    }
-    if (isOperationRouted(operation.id)) return false;
-    if (m_lifecycle.state() != ApplicationLifecycle::State::Running ||
-        !m_operations.acceptsResult(operation.id)) {
-        m_operations.finish(operation.id, something::domain::AppError::cancelled());
-        return false;
-    }
+    if (!admitOperationSubmission(operation)) return false;
     if (!m_networkWorker || !m_networkThread.isRunning() ||
         !m_capabilities.isAvailable(QStringLiteral("external-network"))) {
         const auto error = something::domain::AppError(

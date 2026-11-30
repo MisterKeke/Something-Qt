@@ -1,5 +1,7 @@
 #include "application_usage_service.h"
 
+#include "../domain/application_usage_time.h"
+
 #include <QDate>
 #include <QDateTime>
 #include <QDir>
@@ -10,7 +12,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
 #include <utility>
 
 namespace something::services {
@@ -30,15 +31,6 @@ QString normalizedPath(QString path)
     if (path.isEmpty()) return {};
     path = QDir::cleanPath(path).toCaseFolded();
     return path;
-}
-
-bool isKnownState(const QString &state)
-{
-    return state == QStringLiteral("ForegroundFullscreen")
-        || state == QStringLiteral("ForegroundWindowed")
-        || state == QStringLiteral("BackgroundVisible")
-        || state == QStringLiteral("Minimized")
-        || state == QStringLiteral("Unknown");
 }
 
 QVariantMap exclusionMap(const storage::ApplicationUsageExclusion &exclusion)
@@ -772,7 +764,7 @@ void ApplicationUsageService::onObservations(
         active.startedUtc = utcString(nowUtc);
         active.lastSeenUtc = active.startedUtc;
         active.lastCheckpointUtc = active.startedUtc;
-        active.state = isKnownState(it->state) ? it->state : QStringLiteral("Unknown");
+        active.state = domain::isKnownUsageState(it->state) ? it->state : QStringLiteral("Unknown");
         active.lastMonotonicMs = nowMono;
         active.lastWallUtc = nowUtc;
         active.lastUtcOffsetSeconds = nowUtc.toLocalTime().offsetFromUtc();
@@ -806,25 +798,21 @@ void ApplicationUsageService::onSystemSuspendStateChanged(bool suspended)
 void ApplicationUsageService::advance(ActiveSession &session, const QString &nextState,
                                        qint64 monotonicNow, const QDateTime &wallNowUtc)
 {
-    const qint64 elapsed = monotonicNow - session.lastMonotonicMs;
-    if (elapsed > 0 && elapsed <= 15000) {
-        QString state = isKnownState(session.state) ? session.state : QStringLiteral("Unknown");
-        const qint64 wallSpan = session.lastWallUtc.msecsTo(wallNowUtc);
-        const int currentOffset = wallNowUtc.toLocalTime().offsetFromUtc();
-        if (wallSpan <= 0 || std::llabs(wallSpan - elapsed) > 3000
-            || currentOffset != session.lastUtcOffsetSeconds) state = QStringLiteral("Unknown");
-        appendDuration(session, state, elapsed, session.lastWallUtc, wallNowUtc);
-        session.durationMs += elapsed;
-    } else if (elapsed > 15000) {
+    const int currentOffset = wallNowUtc.toLocalTime().offsetFromUtc();
+    const auto interval = domain::assessUsageInterval(monotonicNow - session.lastMonotonicMs,
+        session.state, session.lastWallUtc.msecsTo(wallNowUtc), session.lastUtcOffsetSeconds,
+        currentOffset);
+    if (interval.omittedGap) {
         ++m_omittedGapCount;
-        m_omittedGapDurationMs += elapsed;
+        m_omittedGapDurationMs += interval.elapsedMs;
+    } else if (interval.elapsedMs > 0) {
+        appendDuration(session, interval.state, interval.elapsedMs, session.lastWallUtc, wallNowUtc);
+        session.durationMs += interval.elapsedMs;
     }
-    // Longer gaps are treated as observation gaps (typically suspend/resume or
-    // a stalled event loop) and omitted rather than credited to a guessed state.
     session.lastMonotonicMs = monotonicNow;
     session.lastWallUtc = wallNowUtc;
-    session.lastUtcOffsetSeconds = wallNowUtc.toLocalTime().offsetFromUtc();
-    session.state = isKnownState(nextState) ? nextState : QStringLiteral("Unknown");
+    session.lastUtcOffsetSeconds = currentOffset;
+    session.state = domain::isKnownUsageState(nextState) ? nextState : QStringLiteral("Unknown");
 }
 
 void ApplicationUsageService::appendDuration(ActiveSession &session, const QString &state,
@@ -832,68 +820,29 @@ void ApplicationUsageService::appendDuration(ActiveSession &session, const QStri
                                                const QDateTime &startUtc,
                                                const QDateTime &endUtc)
 {
-    if (durationMs <= 0) return;
-    const qint64 wallSpan = startUtc.msecsTo(endUtc);
-    if (wallSpan <= 0 || std::llabs(wallSpan - durationMs) > 3000) {
-        const QDateTime estimatedStart = endUtc.addMSecs(-durationMs);
-        const QDateTime local = endUtc.toLocalTime();
+    const auto buckets = domain::bucketUsageTime(durationMs, startUtc, endUtc, QTimeZone::LocalTime);
+    for (const auto &bucket : buckets) {
         storage::ApplicationUsageSegment segment;
         segment.sessionId = session.sessionId;
         segment.applicationId = session.application.applicationId;
-        segment.state = QStringLiteral("Unknown");
-        segment.startedUtc = utcString(estimatedStart);
-        segment.endedUtc = utcString(endUtc);
-        segment.localDay = local.date().toString(Qt::ISODate);
-        segment.localHour = local.time().hour();
-        segment.durationMs = durationMs;
+        segment.state = bucket.estimated ? QStringLiteral("Unknown") : state;
+        segment.startedUtc = utcString(bucket.startUtc);
+        segment.endedUtc = utcString(bucket.endUtc);
+        segment.localDay = bucket.localDay.toString(Qt::ISODate);
+        segment.localHour = bucket.localHour;
+        segment.durationMs = bucket.durationMs;
         segment.segmentId = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        m_pendingSegments.push_back(std::move(segment));
-        return;
-    }
-
-    qint64 allocated = 0;
-    QDateTime cursor = startUtc;
-    while (cursor < endUtc) {
-        const QDateTime localCursor = cursor.toLocalTime();
-        const QDateTime nextHour = localCursor.time().hour() == 23
-            ? QDateTime(localCursor.date().addDays(1), QTime(0, 0))
-            : QDateTime(localCursor.date(),
-                        QTime(localCursor.time().hour() + 1, 0));
-        QDateTime pieceEnd = endUtc;
-        const QDateTime nextHourUtc = nextHour.toUTC();
-        if (nextHourUtc > cursor && nextHourUtc < endUtc) pieceEnd = nextHourUtc;
-        qint64 pieceDuration = pieceEnd == endUtc
-            ? durationMs - allocated
-            : qRound64(double(durationMs) * double(cursor.msecsTo(pieceEnd)) / double(wallSpan));
-        pieceDuration = std::max<qint64>(0, pieceDuration);
-        allocated += pieceDuration;
-        if (pieceDuration > 0) {
-            storage::ApplicationUsageSegment segment;
-            segment.sessionId = session.sessionId;
-            segment.applicationId = session.application.applicationId;
-            segment.state = state;
-            segment.startedUtc = utcString(cursor);
-            segment.endedUtc = utcString(pieceEnd);
-            segment.localDay = localCursor.date().toString(Qt::ISODate);
-            segment.localHour = localCursor.time().hour();
-            segment.durationMs = pieceDuration;
-            segment.segmentId = QUuid::createUuid().toString(QUuid::WithoutBraces);
-            if (!m_pendingSegments.isEmpty()) {
-                auto &previous = m_pendingSegments.last();
-                if (previous.sessionId == segment.sessionId && previous.state == segment.state
-                    && previous.localDay == segment.localDay && previous.localHour == segment.localHour
-                    && previous.endedUtc == segment.startedUtc) {
-                    previous.endedUtc = segment.endedUtc;
-                    previous.durationMs += segment.durationMs;
-                } else {
-                    m_pendingSegments.push_back(std::move(segment));
-                }
-            } else {
-                m_pendingSegments.push_back(std::move(segment));
+        if (!bucket.estimated && !m_pendingSegments.isEmpty()) {
+            auto &previous = m_pendingSegments.last();
+            if (previous.sessionId == segment.sessionId && previous.state == segment.state
+                && previous.localDay == segment.localDay && previous.localHour == segment.localHour
+                && previous.endedUtc == segment.startedUtc) {
+                previous.endedUtc = segment.endedUtc;
+                previous.durationMs += segment.durationMs;
+                continue;
             }
         }
-        if (pieceEnd <= cursor) break;
-        cursor = pieceEnd;
+        m_pendingSegments.push_back(std::move(segment));
     }
 }
 

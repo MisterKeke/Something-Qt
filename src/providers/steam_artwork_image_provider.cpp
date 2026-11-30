@@ -1,5 +1,6 @@
 #include "steam_artwork_image_provider.h"
 
+#include "image_sizing_p.h"
 #include "../services/managed_asset_path.h"
 
 #include <QDir>
@@ -10,7 +11,6 @@
 #include <QMutexLocker>
 #include <QRegularExpression>
 
-#include <algorithm>
 #include <utility>
 
 namespace something::providers {
@@ -34,10 +34,7 @@ QImage SteamArtworkImageProvider::requestImage(const QString &id, QSize *size,
 
     if (!services::managedassets::managedAssetPath(m_profileDirectory, m_directory)) return {};
 
-    QSize target = requestedSize;
-    if (!target.isValid() || target.isEmpty()) target = QSize(384, 216);
-    target.setWidth(std::clamp(target.width(), 1, 512));
-    target.setHeight(std::clamp(target.height(), 1, 512));
+    const QSize target = image_sizing::boundedTarget(requestedSize, QSize(384, 216), QSize(512, 512));
     const QString key = id + QLatin1Char(':') + QString::number(target.width())
         + QLatin1Char('x') + QString::number(target.height());
     {
@@ -68,11 +65,7 @@ QImage SteamArtworkImageProvider::requestImage(const QString &id, QSize *size,
     if (!original.isValid() || original.isEmpty() || original.width() > 32768
         || original.height() > 32768
         || static_cast<qint64>(original.width()) * original.height() > 100'000'000) return {};
-    QSize decoded = original;
-    decoded.scale(target, Qt::KeepAspectRatio);
-    decoded.setWidth(std::clamp(decoded.width(), 1, target.width()));
-    decoded.setHeight(std::clamp(decoded.height(), 1, target.height()));
-    reader.setScaledSize(decoded);
+    reader.setScaledSize(image_sizing::boundedDecodeSize(original, target));
     const QByteArray extension = id.section(QLatin1Char('.'), -1).toLatin1();
     const QByteArray format = reader.format().toLower();
     if (!format.isEmpty()
@@ -81,8 +74,7 @@ QImage SteamArtworkImageProvider::requestImage(const QString &id, QSize *size,
     const QImage image = reader.read();
     if (image.isNull()) return {};
     if (size) *size = image.size();
-    const int costKiB = std::max(1, static_cast<int>(
-        (static_cast<qint64>(image.width()) * image.height() * 4 + 1023) / 1024));
+    const int costKiB = image_sizing::rgbaCostKiB(image);
     {
         QMutexLocker lock(&m_mutex);
         m_cache.insert(key, new QImage(image), costKiB);

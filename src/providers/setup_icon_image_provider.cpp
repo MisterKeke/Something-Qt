@@ -1,5 +1,6 @@
 #include "setup_icon_image_provider.h"
 
+#include "image_sizing_p.h"
 #include "../services/managed_asset_path.h"
 
 #include <QDir>
@@ -8,7 +9,6 @@
 #include <QMutexLocker>
 #include <QRegularExpression>
 
-#include <algorithm>
 #include <utility>
 
 namespace something::providers {
@@ -27,10 +27,7 @@ QImage SetupIconImageProvider::requestImage(const QString &id, QSize *size,
 {
     static const QRegularExpression valid(QStringLiteral("^[a-f0-9]{32}\\.(ico|jpg|png|webp)$"));
     if (!valid.match(id).hasMatch()) return {};
-    QSize target = requestedSize;
-    if (!target.isValid() || target.isEmpty()) target = QSize(128, 128);
-    target.setWidth(std::clamp(target.width(), 1, 256));
-    target.setHeight(std::clamp(target.height(), 1, 256));
+    const QSize target = image_sizing::boundedTarget(requestedSize, QSize(128, 128), QSize(256, 256));
     const QString key = id + QLatin1Char(':') + QString::number(target.width())
         + QLatin1Char('x') + QString::number(target.height());
     QMutexLocker locker(&m_mutex);

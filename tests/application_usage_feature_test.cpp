@@ -1,5 +1,6 @@
 #include <QtTest>
 
+#include "domain/application_usage_time.h"
 #include "storage/application_usage_repository.h"
 #include "storage/repositories.h"
 #include "storage/schema_migrator.h"
@@ -16,6 +17,7 @@ class ApplicationUsageFeatureTest final : public QObject {
     Q_OBJECT
 
 private slots:
+    void usageIntervalsPreserveHourBoundariesAndClockDiscontinuities();
     void migrationCreatesUsageSchemaWithoutReplacingExistingData();
     void checkpointsAggregateAllFourStatesAndUnknownTime();
     void eightMinutesOfBackgroundUsageAppearInOverview();
@@ -24,6 +26,34 @@ private slots:
     void staleCheckpointCannotReopenOrRegressClosedSession();
     void failedPreferenceWriteLeavesDurableValueAndDataUntouched();
 };
+
+void ApplicationUsageFeatureTest::usageIntervalsPreserveHourBoundariesAndClockDiscontinuities()
+{
+    const QTimeZone utc = QTimeZone::utc();
+    const QDateTime start(QDate(2026, 11, 29), QTime(23, 59, 59), utc);
+    const QDateTime end = start.addMSecs(3000);
+    const auto buckets = domain::bucketUsageTime(3001, start, end, utc);
+    QCOMPARE(buckets.size(), 2);
+    QCOMPARE(buckets.at(0).localDay, QDate(2026, 11, 29));
+    QCOMPARE(buckets.at(0).localHour, 23);
+    QCOMPARE(buckets.at(0).durationMs, qint64(1000));
+    QCOMPARE(buckets.at(1).startUtc, buckets.at(0).endUtc);
+    QCOMPARE(buckets.at(1).localDay, QDate(2026, 11, 30));
+    QCOMPARE(buckets.at(1).localHour, 0);
+    QCOMPARE(buckets.at(1).durationMs, qint64(2001));
+
+    const auto estimated = domain::bucketUsageTime(3000, start, start, utc);
+    QCOMPARE(estimated.size(), 1);
+    QVERIFY(estimated.first().estimated);
+    QCOMPARE(estimated.first().startUtc, start.addMSecs(-3000));
+    QCOMPARE(estimated.first().localHour, 23);
+
+    const auto active = QStringLiteral("ForegroundWindowed");
+    const auto clockChange = domain::assessUsageInterval(3000, active, 3000, 0, 3600);
+    QCOMPARE(clockChange.state, QStringLiteral("Unknown"));
+    QVERIFY(!clockChange.omittedGap);
+    QVERIFY(domain::assessUsageInterval(15001, active, 15001, 0, 0).omittedGap);
+}
 
 void ApplicationUsageFeatureTest::migrationCreatesUsageSchemaWithoutReplacingExistingData()
 {

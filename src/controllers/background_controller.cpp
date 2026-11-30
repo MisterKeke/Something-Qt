@@ -1,10 +1,9 @@
 #include "background_controller.h"
 
+#include "../platform/windows_startup.h"
+
 #include <QAction>
 #include <QApplication>
-#include <QCoreApplication>
-#include <QDir>
-#include <QFileInfo>
 #include <QIcon>
 #include <QMenu>
 #include <QSettings>
@@ -63,11 +62,7 @@ BackgroundController::~BackgroundController()
 
 bool BackgroundController::startupSupported() const noexcept
 {
-#ifdef Q_OS_WIN
-    return true;
-#else
-    return false;
-#endif
+    return platform::startup::supported();
 }
 
 bool BackgroundController::trayAvailable() const noexcept
@@ -134,34 +129,17 @@ bool BackgroundController::initialTrayPresentationRequested(
 QString BackgroundController::startupCommand(const QString &executablePath,
                                              bool startMinimized)
 {
-    const QString nativePath = QDir::toNativeSeparators(executablePath);
-    return QStringLiteral("\"%1\"%2")
-        .arg(nativePath,
-             startMinimized ? QStringLiteral(" --background") : QString());
+    return platform::startup::command(executablePath, startMinimized);
 }
 
 QString BackgroundController::startupExecutableFromCommand(const QString &command)
 {
-    const QString trimmed = command.trimmed();
-    if (trimmed.isEmpty()) return {};
-    if (trimmed.startsWith(QLatin1Char('"'))) {
-        const qsizetype closingQuote = trimmed.indexOf(QLatin1Char('"'), 1);
-        return closingQuote > 1 ? trimmed.mid(1, closingQuote - 1) : QString();
-    }
-    qsizetype argumentStart = -1;
-    for (qsizetype index = 0; index < trimmed.size(); ++index) {
-        if (trimmed.at(index).isSpace()) {
-            argumentStart = index;
-            break;
-        }
-    }
-    return argumentStart < 0 ? trimmed : trimmed.left(argumentStart);
+    return platform::startup::executableFromCommand(command);
 }
 
 bool BackgroundController::startupCommandPathIsStale(const QString &command)
 {
-    const QString executable = startupExecutableFromCommand(command);
-    return executable.isEmpty() || !QFileInfo::exists(executable);
+    return platform::startup::commandPathIsStale(command);
 }
 
 bool BackgroundController::handleWindowClose(QObject *window)
@@ -486,34 +464,21 @@ void BackgroundController::setStatusMessage(QString message)
 
 void BackgroundController::synchronizeWindowsStartup()
 {
-#ifdef Q_OS_WIN
-    QSettings runKey(QSettings::NativeFormat, QSettings::UserScope,
-                     QStringLiteral("Microsoft"), QStringLiteral("Windows"));
-    runKey.beginGroup(QStringLiteral("CurrentVersion/Run"));
-    const QString valueName = QStringLiteral("SomethingQt");
-    if (!m_launchWithWindows) {
-        runKey.remove(valueName);
-        runKey.sync();
-        if (runKey.status() != QSettings::NoError)
-            setStatusMessage(tr("The Windows startup entry could not be removed."));
-        return;
-    }
-
-    const QString executable = QCoreApplication::applicationFilePath();
-    const QString existingCommand = runKey.value(valueName).toString();
-    if (!existingCommand.isEmpty() && startupCommandPathIsStale(existingCommand)) {
-        setStatusMessage(tr("A stale Windows startup path was found and replaced with this executable."));
-    }
-    const QString desiredCommand = startupCommand(executable, m_startMinimizedToTray);
-    if (existingCommand != desiredCommand)
-        runKey.setValue(valueName, desiredCommand);
-    runKey.sync();
-    if (runKey.status() != QSettings::NoError)
-        setStatusMessage(tr("The Windows startup entry could not be updated."));
-#else
-    Q_UNUSED(m_launchWithWindows);
-    Q_UNUSED(m_startMinimizedToTray);
-#endif
+    using platform::startup::RegistrationNotice;
+    platform::startup::updateRegistration(
+        m_launchWithWindows, m_startMinimizedToTray, [this](RegistrationNotice notice) {
+            switch (notice) {
+            case RegistrationNotice::StalePath:
+                setStatusMessage(tr("A stale Windows startup path was found and replaced with this executable."));
+                break;
+            case RegistrationNotice::RemoveFailed:
+                setStatusMessage(tr("The Windows startup entry could not be removed."));
+                break;
+            case RegistrationNotice::UpdateFailed:
+                setStatusMessage(tr("The Windows startup entry could not be updated."));
+                break;
+            }
+        });
 }
 
 } // namespace something::controllers

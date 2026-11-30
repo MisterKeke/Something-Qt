@@ -75,27 +75,43 @@ qt_add_executable(SomethingQt WIN32
     src/controllers/application_controller.cpp
     src/controllers/application_usage_controller.cpp
     src/controllers/automation_controller.cpp
+    src/controllers/automation_events.cpp
+    src/controllers/automation_projection.cpp
     src/controllers/background_controller.cpp
+    src/platform/windows_startup.cpp
     src/controllers/calendar_controller.cpp
     src/controllers/currency_controller.cpp
     src/controllers/cursor_trail_controller.cpp
     src/controllers/dashboard_controller.cpp
     src/controllers/desktop_applications_controller.cpp
+    src/controllers/desktop_applications_queries.cpp
+    src/controllers/desktop_applications_actions.cpp
     src/controllers/file_explorer_controller.cpp
     src/controllers/legacy_data_import_controller.cpp
     src/controllers/setups_controller.cpp
     src/controllers/steam_release_controller.cpp
+    src/controllers/steam_release_snapshot.cpp
     src/controllers/steam_collections_controller.cpp
+    src/controllers/steam_collections_artwork.cpp
     src/controllers/steam_game_updates_controller.cpp
+    src/controllers/steam_game_updates_refresh.cpp
     src/controllers/steam_games_controller.cpp
+    src/controllers/steam_games_refresh.cpp
     src/controllers/favorites_controller.cpp
+    src/controllers/favorites_channel.cpp
+    src/controllers/favorites_news_scan.cpp
+    src/controllers/favorites_media.cpp
     src/controllers/running_applications_controller.cpp
     src/controllers/scheduling_controller.cpp
     src/controllers/settings_controller.cpp
     src/controllers/tasks_controller.cpp
+    src/controllers/task_draft.cpp
+    src/controllers/tasks_list.cpp
+    src/controllers/tasks_editor.cpp
     src/controllers/universal_search_controller.cpp
     src/controllers/task_history_controller.cpp
     src/controllers/terminal_controller.cpp
+    src/controllers/terminal_transcript.cpp
     src/controllers/wallpaper_controller.cpp
     src/controllers/weather_controller.cpp
     src/domain/app_error.cpp
@@ -116,15 +132,22 @@ qt_add_executable(SomethingQt WIN32
     src/domain/weather_currency.cpp
     src/platform/profile_instance_lock.cpp
     src/platform/file_explorer_platform.cpp
+    src/platform/file_explorer_shell.cpp
     src/platform/desktop_applications_platform.cpp
+    src/platform/window_enumeration.cpp
     src/platform/application_usage_platform.cpp
+    src/platform/application_usage_observation.cpp
     src/platform/location_provider.cpp
     src/platform/system_clock.cpp
     src/providers/network_worker.cpp
     src/providers/provider_policy.cpp
     src/providers/provider_response_cache.cpp
     src/providers/provider_parsers.cpp
-    src/providers/feature_parsers.cpp
+    src/providers/telegram_parser.cpp
+    src/providers/youtube_parser.cpp
+    src/providers/weather_payload_parser.cpp
+    src/providers/currency_payload_parser.cpp
+    src/providers/steam_payload_parser.cpp
     src/providers/steam_news_parser.cpp
     src/providers/steam_game_catalog_provider.cpp
     src/providers/provider_image_provider.cpp
@@ -137,6 +160,7 @@ qt_add_executable(SomethingQt WIN32
     src/providers/steam_news_provider.cpp
     src/services/bounded_worker_pool.cpp
     src/services/application_usage_service.cpp
+    src/domain/application_usage_time.cpp
     src/services/automation_execution_service.cpp
     src/services/calendar_service.cpp
     src/services/dashboard_service.cpp
@@ -144,9 +168,13 @@ qt_add_executable(SomethingQt WIN32
     src/services/desktop_applications_service.cpp
     src/services/file_explorer_service.cpp
     src/services/legacy_data_import_service.cpp
+    src/services/legacy_import_snapshot.cpp
+    src/services/legacy_import_normalization.cpp
+    src/services/legacy_import_assets.cpp
     src/services/setup_icon_store.cpp
     src/services/setups_service.cpp
     src/services/steam_artwork_store.cpp
+    src/services/steam_artwork_cleanup.cpp
     src/services/steam_collections_service.cpp
     src/services/steam_game_updates_service.cpp
     src/services/steam_release_service.cpp
@@ -157,6 +185,8 @@ qt_add_executable(SomethingQt WIN32
     src/services/universal_search_service.cpp
     src/services/task_history_service.cpp
     src/services/application_command_service.cpp
+    src/services/console_builtins.cpp
+    src/services/console_feature_commands.cpp
     src/services/application_mutation_workflow.cpp
     src/services/automation_action_dispatcher.cpp
     src/services/preferences_service.cpp

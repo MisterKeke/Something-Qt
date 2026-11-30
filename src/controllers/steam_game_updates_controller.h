@@ -105,6 +105,16 @@ private:
     };
     void onLifecycleChanged(application::ApplicationLifecycle::State state);
     void onStorageFinished(quint64 id, const QVariantMap &values, domain::AppError error);
+    void handleRefreshParse(const Pending &pending, const QVariantMap &values,
+        domain::AppError error);
+    void handleRefreshResponse(const Pending &pending, const QByteArray &body,
+        domain::AppError error);
+    void handleRecordedNewsCheck(const Pending &pending, const QVariantMap &values,
+        domain::AppError error);
+    void handleSavedNewsPage(const Pending &pending, const QVariantMap &values,
+        domain::AppError error);
+    void handleOldestNewsTimestamp(const Pending &pending, const QVariantMap &values,
+        domain::AppError error);
     void onHttpsFinished(quint64 id, const QByteArray &body, domain::AppError error);
     void onValueJobFinished(quint64 id, const QVariantMap &values, domain::AppError error);
     quint64 submitStorage(Kind kind, storage::StorageCommand command, Pending pending);

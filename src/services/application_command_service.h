@@ -55,7 +55,9 @@ private:
     };
 
     void registerBuiltins();
-    void registerPhaseThreeCommands();
+    static QString positiveInteger(const QString &value, qint64 maximum, qint64 *result);
+    static QString listPage(const QStringList &args, qsizetype firstOption, int *page);
+    void registerFeatureCommands();
     void onMutationFinished(const something::services::MutationResult &result);
     ConsoleRequestResult makeResult(QString id, QString state, QString command = {}) const;
     void finish(const QString &id, QString state, QString message = {}, QVariantMap data = {});

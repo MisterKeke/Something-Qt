@@ -41,7 +41,7 @@ private:
     void onFinished(const services::ConsoleRequestResult &result);
     void onCancelled(const services::ConsoleRequestResult &result);
     void appendResultData(const services::ConsoleRequestResult &result);
-    QString formatResultData(const services::ConsoleRequestResult &result) const;
+    static QString formatResultData(const services::ConsoleRequestResult &result);
     void addHistory(const QString &input);
     void resetHistoryNavigation();
 

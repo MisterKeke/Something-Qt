@@ -50,8 +50,13 @@ add_test(NAME SomethingQtAutomationRulesTests COMMAND SomethingQtAutomationRules
 add_executable(SomethingQtApplicationCommandTests
     application_command_test.cpp
     ../src/controllers/background_controller.cpp
+    ../src/platform/windows_startup.cpp
     ../src/controllers/tasks_controller.cpp
+    ../src/controllers/task_draft.cpp
+    ../src/controllers/tasks_list.cpp
+    ../src/controllers/tasks_editor.cpp
     ../src/controllers/terminal_controller.cpp
+    ../src/controllers/terminal_transcript.cpp
     ../src/models/tasks_model.cpp
     ../src/models/terminal_output_model.cpp
     ../src/application/application_lifecycle.cpp
@@ -69,6 +74,8 @@ add_executable(SomethingQtApplicationCommandTests
     ../src/providers/provider_policy.cpp
     ../src/providers/provider_response_cache.cpp
     ../src/services/application_command_service.cpp
+    ../src/services/console_builtins.cpp
+    ../src/services/console_feature_commands.cpp
     ../src/services/application_mutation_workflow.cpp
     ../src/services/preferences_service.cpp
     ../src/services/bounded_worker_pool.cpp
@@ -83,6 +90,8 @@ add_executable(SomethingQtApplicationCommandTests
     ../src/domain/favorite_rules.cpp
     ../src/domain/desktop_application_rules.cpp
     ../src/providers/provider_parsers.cpp
+    ../src/providers/telegram_parser.cpp
+    ../src/providers/youtube_parser.cpp
     ../src/application/route_catalog.cpp
     ../src/domain/task_history.cpp
     ../src/domain/task_scheduling.cpp
@@ -107,6 +116,7 @@ add_test(NAME SomethingQtTerminalOutputTests COMMAND SomethingQtTerminalOutputTe
 add_executable(SomethingQtBackgroundControllerTests
     background_controller_test.cpp
     ../src/controllers/background_controller.cpp
+    ../src/platform/windows_startup.cpp
 )
 target_include_directories(SomethingQtBackgroundControllerTests PRIVATE ../src)
 target_link_libraries(SomethingQtBackgroundControllerTests PRIVATE
@@ -136,7 +146,11 @@ add_executable(SomethingQtConsolePhaseThreeTests
     ../src/providers/provider_policy.cpp
     ../src/providers/provider_response_cache.cpp
     ../src/providers/provider_parsers.cpp
+    ../src/providers/telegram_parser.cpp
+    ../src/providers/youtube_parser.cpp
     ../src/services/application_command_service.cpp
+    ../src/services/console_builtins.cpp
+    ../src/services/console_feature_commands.cpp
     ../src/services/application_mutation_workflow.cpp
     ../src/services/preferences_service.cpp
     ../src/services/bounded_worker_pool.cpp
@@ -291,6 +305,7 @@ add_executable(SomethingQtCalendarDashboardTests
     ../src/services/favorites_service.cpp
     ../src/services/preferences_service.cpp
     ../src/services/steam_artwork_store.cpp
+    ../src/services/steam_artwork_cleanup.cpp
     ../src/services/steam_release_service.cpp
     ../src/services/task_service.cpp
     ../src/domain/task_history.cpp
@@ -318,6 +333,8 @@ add_executable(SomethingQtProviderInfrastructureTests
     ../src/providers/provider_policy.cpp
     ../src/providers/provider_response_cache.cpp
     ../src/providers/provider_parsers.cpp
+    ../src/providers/telegram_parser.cpp
+    ../src/providers/youtube_parser.cpp
 )
 target_include_directories(SomethingQtProviderInfrastructureTests PRIVATE ../src)
 target_link_libraries(SomethingQtProviderInfrastructureTests PRIVATE
@@ -332,10 +349,27 @@ add_test(NAME SomethingQtProviderInfrastructureTests COMMAND SomethingQtProvider
 add_executable(SomethingQtFavoritesFeatureTests
     favorites_feature_test.cpp
     provider_fixtures.qrc
+    ../src/application/application_lifecycle.cpp
+    ../src/application/application_service_graph.cpp
+    ../src/application/capability_registry.cpp
+    ../src/application/operation_coordinator.cpp
+    ../src/controllers/favorites_controller.cpp
+    ../src/controllers/favorites_channel.cpp
+    ../src/controllers/favorites_news_scan.cpp
+    ../src/controllers/favorites_media.cpp
+    ../src/models/dashboard_news_model.cpp
+    ../src/platform/profile_instance_lock.cpp
+    ../src/providers/network_worker.cpp
+    ../src/providers/provider_image_provider.cpp
+    ../src/providers/provider_response_cache.cpp
+    ../src/services/bounded_worker_pool.cpp
+    ../src/storage/storage_worker.cpp
     ../src/domain/app_error.cpp
     ../src/domain/favorite_rules.cpp
     ../src/domain/task_rules.cpp
     ../src/providers/provider_parsers.cpp
+    ../src/providers/telegram_parser.cpp
+    ../src/providers/youtube_parser.cpp
     ../src/providers/provider_policy.cpp
     ../src/services/favorites_service.cpp
     ../src/models/provider_items_model.cpp
@@ -347,6 +381,8 @@ target_include_directories(SomethingQtFavoritesFeatureTests PRIVATE ../src)
 target_link_libraries(SomethingQtFavoritesFeatureTests PRIVATE
     Qt6::Core
     Qt6::Gui
+    Qt6::Network
+    Qt6::Quick
     Qt6::Sql
     Qt6::Test
     lexbor_static
@@ -362,6 +398,7 @@ add_executable(SomethingQtWeatherCurrencyTests
     ../src/application/capability_registry.cpp
     ../src/application/operation_coordinator.cpp
     ../src/controllers/weather_controller.cpp
+    ../src/controllers/currency_controller.cpp
     ../src/domain/app_error.cpp
     ../src/domain/task_rules.cpp
     ../src/domain/weather_currency.cpp
@@ -372,7 +409,9 @@ add_executable(SomethingQtWeatherCurrencyTests
     ../src/models/weather_forecast_model.cpp
     ../src/platform/location_provider.cpp
     ../src/platform/profile_instance_lock.cpp
-    ../src/providers/feature_parsers.cpp
+    ../src/providers/weather_payload_parser.cpp
+    ../src/providers/currency_payload_parser.cpp
+    ../src/providers/steam_payload_parser.cpp
     ../src/providers/network_worker.cpp
     ../src/providers/provider_policy.cpp
     ../src/providers/provider_response_cache.cpp
@@ -419,6 +458,8 @@ add_executable(SomethingQtDesktopApplicationsControllerTests
     ../src/application/capability_registry.cpp
     ../src/application/operation_coordinator.cpp
     ../src/controllers/desktop_applications_controller.cpp
+    ../src/controllers/desktop_applications_queries.cpp
+    ../src/controllers/desktop_applications_actions.cpp
     ../src/domain/app_error.cpp
     ../src/domain/desktop_application_rules.cpp
     ../src/domain/task_rules.cpp
@@ -522,6 +563,7 @@ add_executable(SomethingQtFileExplorerTests
     file_explorer_test.cpp
     ../src/domain/app_error.cpp
     ../src/platform/file_explorer_platform.cpp
+    ../src/platform/file_explorer_shell.cpp
     ../src/services/file_explorer_service.cpp
 )
 target_include_directories(SomethingQtFileExplorerTests PRIVATE ../src)
@@ -544,13 +586,16 @@ add_executable(SomethingQtSteamFeatureTests
     ../src/domain/steam_release.cpp
     ../src/domain/weather_currency.cpp
     ../src/models/steam_games_model.cpp
-    ../src/providers/feature_parsers.cpp
+    ../src/providers/weather_payload_parser.cpp
+    ../src/providers/currency_payload_parser.cpp
+    ../src/providers/steam_payload_parser.cpp
     ../src/providers/provider_policy.cpp
     ../src/providers/steam_game_catalog_provider.cpp
     ../src/providers/steam_release_provider.cpp
     ../src/providers/steam_artwork_image_provider.cpp
     ../src/services/calendar_service.cpp
     ../src/services/steam_artwork_store.cpp
+    ../src/services/steam_artwork_cleanup.cpp
     ../src/services/steam_release_service.cpp
     ../src/services/steam_service.cpp
     ../src/services/task_service.cpp
@@ -571,6 +616,7 @@ add_executable(SomethingQtGameUpdatesTests
     ../src/application/capability_registry.cpp
     ../src/application/operation_coordinator.cpp
     ../src/controllers/steam_game_updates_controller.cpp
+    ../src/controllers/steam_game_updates_refresh.cpp
     ../src/domain/app_error.cpp
     ../src/domain/task_date_rules.cpp
     ../src/domain/task_history.cpp
@@ -582,7 +628,9 @@ add_executable(SomethingQtGameUpdatesTests
     ../src/domain/steam_release.cpp
     ../src/domain/weather_currency.cpp
     ../src/platform/profile_instance_lock.cpp
-    ../src/providers/feature_parsers.cpp
+    ../src/providers/weather_payload_parser.cpp
+    ../src/providers/currency_payload_parser.cpp
+    ../src/providers/steam_payload_parser.cpp
     ../src/providers/network_worker.cpp
     ../src/providers/provider_policy.cpp
     ../src/providers/provider_response_cache.cpp
@@ -592,6 +640,7 @@ add_executable(SomethingQtGameUpdatesTests
     ../src/providers/steam_release_provider.cpp
     ../src/services/bounded_worker_pool.cpp
     ../src/services/steam_artwork_store.cpp
+    ../src/services/steam_artwork_cleanup.cpp
     ../src/services/steam_game_updates_service.cpp
     ../src/storage/schema_migrator.cpp
     ../src/storage/storage_worker.cpp
@@ -616,6 +665,7 @@ add_executable(SomethingQtGameCollectionsTests
     ../src/domain/steam_game_updates.cpp
     ../src/domain/weather_currency.cpp
     ../src/services/steam_artwork_store.cpp
+    ../src/services/steam_artwork_cleanup.cpp
     ../src/services/steam_collections_service.cpp
     ../src/storage/schema_migrator.cpp
 )
@@ -626,7 +676,9 @@ add_test(NAME SomethingQtGameCollectionsTests COMMAND SomethingQtGameCollections
     -o "${CMAKE_CURRENT_BINARY_DIR}/SomethingQtGameCollectionsTests-results.txt,txt")
 target_sources(SomethingQtGameCollectionsTests PRIVATE
     ../src/controllers/steam_games_controller.cpp
+    ../src/controllers/steam_games_refresh.cpp
     ../src/controllers/steam_release_controller.cpp
+    ../src/controllers/steam_release_snapshot.cpp
     ../src/models/steam_games_model.cpp
     ../src/models/steam_releases_model.cpp
     ../src/providers/steam_release_provider.cpp
@@ -637,8 +689,11 @@ target_sources(SomethingQtGameCollectionsTests PRIVATE
     ../src/application/capability_registry.cpp
     ../src/application/operation_coordinator.cpp
     ../src/controllers/steam_collections_controller.cpp
+    ../src/controllers/steam_collections_artwork.cpp
     ../src/platform/profile_instance_lock.cpp
-    ../src/providers/feature_parsers.cpp
+    ../src/providers/weather_payload_parser.cpp
+    ../src/providers/currency_payload_parser.cpp
+    ../src/providers/steam_payload_parser.cpp
     ../src/providers/network_worker.cpp
     ../src/providers/provider_policy.cpp
     ../src/providers/provider_response_cache.cpp
@@ -669,9 +724,14 @@ add_executable(SomethingQtDataImportTests
     ../src/domain/task_rules.cpp
     ../src/domain/desktop_application_rules.cpp
     ../src/domain/weather_currency.cpp
-    ../src/providers/feature_parsers.cpp
+    ../src/providers/weather_payload_parser.cpp
+    ../src/providers/currency_payload_parser.cpp
+    ../src/providers/steam_payload_parser.cpp
     ../src/providers/provider_policy.cpp
     ../src/services/legacy_data_import_service.cpp
+    ../src/services/legacy_import_snapshot.cpp
+    ../src/services/legacy_import_normalization.cpp
+    ../src/services/legacy_import_assets.cpp
     ../src/providers/wallpaper_image_provider.cpp
     ../src/providers/application_icon_image_provider.cpp
     ../src/providers/setup_icon_image_provider.cpp
@@ -698,6 +758,7 @@ endforeach()
 
 add_executable(SomethingQtApplicationUsageTests
     application_usage_feature_test.cpp
+    ../src/domain/application_usage_time.cpp
     ../src/storage/schema_migrator.cpp
 )
 target_include_directories(SomethingQtApplicationUsageTests PRIVATE ../src)
@@ -710,15 +771,20 @@ add_executable(SomethingQtAutomationUsageControllerIntegrationTests
     automation_usage_controller_integration_test.cpp
     ../src/platform/application_usage_platform.h
     ../src/platform/application_usage_platform.cpp
+    ../src/platform/application_usage_observation.cpp
     ../src/platform/desktop_applications_platform.cpp
+    ../src/platform/window_enumeration.cpp
     ../src/application/application_lifecycle.cpp
     ../src/application/application_service_graph.cpp
     ../src/application/capability_registry.cpp
     ../src/application/operation_coordinator.cpp
     ../src/controllers/application_controller.cpp
     ../src/controllers/automation_controller.cpp
+    ../src/controllers/automation_events.cpp
+    ../src/controllers/automation_projection.cpp
     ../src/controllers/application_usage_controller.cpp
     ../src/controllers/background_controller.cpp
+    ../src/platform/windows_startup.cpp
     ../src/domain/app_error.cpp
     ../src/domain/desktop_application_rules.cpp
     ../src/domain/task_date_rules.cpp
@@ -732,6 +798,7 @@ add_executable(SomethingQtAutomationUsageControllerIntegrationTests
     ../src/services/application_mutation_workflow.cpp
     ../src/services/automation_action_dispatcher.cpp
     ../src/services/application_usage_service.cpp
+    ../src/domain/application_usage_time.cpp
     ../src/services/automation_execution_service.cpp
     ../src/services/bounded_worker_pool.cpp
     ../src/services/desktop_applications_service.cpp

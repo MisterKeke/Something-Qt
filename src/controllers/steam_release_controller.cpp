@@ -40,11 +40,6 @@ QString safeRefreshError(domain::AppError error)
     }
 }
 
-QString artworkFilename(const QVariantMap &release)
-{
-    return release.value(QStringLiteral("artworkFilename")).toString();
-}
-
 } // namespace
 
 SteamReleaseController::SteamReleaseController(
@@ -174,21 +169,6 @@ quint64 SteamReleaseController::submitArtworkStage(QByteArray body, Pending pend
         return 0;
     }
     return id;
-}
-
-void SteamReleaseController::requestSnapshot()
-{
-    if (!m_ready || m_snapshotBusy) return;
-    m_snapshotBusy = true;
-    m_errorMessage.clear();
-    Pending pending;
-    pending.kind = Kind::Snapshot;
-    if (!submitStorage(Kind::Snapshot,
-            services::SteamReleaseService::loadSnapshot(m_graph->profileDirectory()), pending)) {
-        m_snapshotBusy = false;
-        m_errorMessage = QStringLiteral("Saved Release Radar entries could not be loaded.");
-    }
-    emit stateChanged();
 }
 
 void SteamReleaseController::addRelease(QString storeUrl)
@@ -691,15 +671,7 @@ void SteamReleaseController::onStorageFinished(quint64 id, const QVariantMap &va
     m_pending.erase(it);
     switch (pending.kind) {
     case Kind::Snapshot:
-        m_snapshotBusy = false;
-        if (error.isError() || error.isCancelled()) {
-            setSafeError(error, QStringLiteral("Saved Release Radar entries could not be loaded."));
-        } else {
-            m_releases.replace(values.value(QStringLiteral("releases")).toList());
-            m_snapshotLoaded = true;
-            m_errorMessage.clear();
-        }
-        emit stateChanged();
+        handleSnapshot(values, error);
         return;
     case Kind::AddInsert:
         m_addBusy = false;
@@ -726,7 +698,7 @@ void SteamReleaseController::onStorageFinished(quint64 id, const QVariantMap &va
         } else {
             m_releases.removeByAppId(pending.appId);
             emit releaseCalendarDataChanged();
-            const QString filename = artworkFilename(pending.release);
+            const QString filename = releaseArtworkFilename(pending.release);
             if (!filename.isEmpty()) emit artworkInvalidated(filename);
             m_errorMessage.clear();
             m_notification = QStringLiteral("Release removed from Release Radar.");
@@ -750,43 +722,7 @@ void SteamReleaseController::onStorageFinished(quint64 id, const QVariantMap &va
         emit stateChanged();
         return;
     case Kind::RefreshCommit:
-        if (pending.refreshGeneration != m_refreshGeneration) return;
-        m_refreshCommitPending = false;
-        m_refreshBusy = false;
-        if (error.isError() || error.isCancelled()) {
-            m_refreshStatus.clear();
-            m_errorMessage = QStringLiteral(
-                "Release updates could not be saved. Cached information was kept.");
-            emit stateChanged();
-            return;
-        }
-        {
-            const QVector<QVariantMap> previous = m_releases.allRows();
-            const QVariantList fresh = values.value(QStringLiteral("releases")).toList();
-            QHash<quint32, QVariantMap> nextByAppId;
-            for (const QVariant &item : fresh) {
-                const QVariantMap release = item.toMap();
-                nextByAppId.insert(release.value(QStringLiteral("appId")).toUInt(), release);
-            }
-            for (const QVariantMap &oldRelease : previous) {
-                const quint32 appId = oldRelease.value(QStringLiteral("appId")).toUInt();
-                const QString oldFilename = artworkFilename(oldRelease);
-                if (oldFilename.isEmpty()) continue;
-                const QString newFilename = artworkFilename(nextByAppId.value(appId));
-                if (oldFilename != newFilename) emit artworkInvalidated(oldFilename);
-            }
-            for (const QVariantMap &oldRelease : previous) {
-                const quint32 appId = oldRelease.value(QStringLiteral("appId")).toUInt();
-                const auto next = nextByAppId.constFind(appId);
-                if (next != nextByAppId.cend()) emit releaseRefreshCommitted(oldRelease, next.value());
-            }
-            m_releases.replace(fresh);
-            emit releaseCalendarDataChanged();
-        }
-        m_refreshStatus = QStringLiteral("Updated %1; %2 failed of %3 releases.")
-            .arg(m_refreshUpdatedCount).arg(m_refreshFailedCount).arg(m_refreshWork.size());
-        m_errorMessage.clear();
-        emit stateChanged();
+        handleRefreshSnapshot(pending, values, error);
         return;
     case Kind::ArtworkSave:
         if (!error.isError() && !error.isCancelled()) {
@@ -795,8 +731,8 @@ void SteamReleaseController::onStorageFinished(quint64 id, const QVariantMap &va
             if (row >= 0 && m_releases.allRows().at(row)
                     .value(QStringLiteral("artworkUrl")).toString() == pending.artworkUrl) {
                 const QVariantMap oldRelease = m_releases.allRows().at(row);
-                const QString oldFilename = artworkFilename(oldRelease);
-                const QString newFilename = artworkFilename(release);
+                const QString oldFilename = releaseArtworkFilename(oldRelease);
+                const QString newFilename = releaseArtworkFilename(release);
                 m_releases.update(release);
                 if (!oldFilename.isEmpty() && oldFilename != newFilename)
                     emit artworkInvalidated(oldFilename);

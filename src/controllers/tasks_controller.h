@@ -96,12 +96,17 @@ private:
 
     void onStorageFinished(quint64 operationId, const QVariantMap &values,
                            domain::AppError error);
+    void handleEditorLoad(qint64 taskId, const QVariantMap &values,
+        domain::AppError error);
+    void handleConflictReload(const QVariantMap &values, domain::AppError error);
+    void handleListResult(quint64 operationId, const QVariantMap &values,
+        domain::AppError error);
     void onLifecycleChanged(application::ApplicationLifecycle::State state);
     void onSharedMutationFinished(const services::MutationResult &result);
     void onSharedTaskCommitted(const QString &requestId, const QVariantMap &task, bool created);
     storage::TaskFilter currentFilter() const;
-    storage::TaskInput taskInput(const QVariantMap &draft) const;
-    QStringList stringList(const QVariant &value) const;
+    static storage::TaskInput taskInput(const QVariantMap &draft);
+    static QStringList stringList(const QVariant &value);
     void setError(QString message);
     void setEditorError(QString message);
     void setNotification(QString message);

@@ -304,6 +304,169 @@ domain::WeatherForecast weatherForecastFromValues(const QVariantMap &values)
     return forecast;
 }
 
+QVariantList makeComparisonHeaders(
+    const QVector<domain::WeatherComparisonCity> &cities, const QString &selectedDate)
+{
+    QVariantList headers;
+    headers.reserve(int(cities.size()));
+    for (const domain::WeatherComparisonCity &entry : cities) {
+        headers.push_back(QVariantMap{
+            {QStringLiteral("name"), cityLabel(entry.city)},
+            {QStringLiteral("date"), selectedDate},
+            {QStringLiteral("dateAvailable"), !selectedDate.isEmpty()
+                && entry.selectedForecastDate == selectedDate},
+            {QStringLiteral("hasForecast"), !entry.forecast.days.isEmpty()},
+            {QStringLiteral("loading"), entry.loading},
+        });
+    }
+    return headers;
+}
+
+QVariantList makeComparisonRows(const QVector<domain::WeatherComparisonCity> &cities)
+{
+    const std::array<QString, 7> metricKeys{
+        QStringLiteral("temperature"), QStringLiteral("feelsLike"),
+        QStringLiteral("maximum"), QStringLiteral("minimum"),
+        QStringLiteral("wind"), QStringLiteral("precipitation"),
+        QStringLiteral("condition")};
+    QVariantList rows;
+    rows.reserve(metricKeys.size());
+    for (const QString &key : metricKeys) {
+        QVariantList values;
+        values.reserve(cities.size());
+        for (const domain::WeatherComparisonCity &entry : cities) {
+            const auto selectedDay = std::find_if(entry.forecast.days.cbegin(),
+                entry.forecast.days.cend(), [&entry](const domain::WeatherDay &day) {
+                    return day.date == entry.selectedForecastDate;
+                });
+            const bool hasSelectedDay = selectedDay != entry.forecast.days.cend();
+            QString text = QStringLiteral("—");
+            if (key == QStringLiteral("temperature")) {
+                text = comparisonNumber(entry.forecast.current.temperatureCelsius,
+                                        QStringLiteral("°C"));
+            } else if (key == QStringLiteral("feelsLike")) {
+                text = comparisonNumber(entry.forecast.current.apparentTemperatureCelsius,
+                                        QStringLiteral("°C"));
+            } else if (key == QStringLiteral("maximum") && hasSelectedDay) {
+                text = comparisonNumber(selectedDay->maximumCelsius, QStringLiteral("°C"));
+            } else if (key == QStringLiteral("minimum") && hasSelectedDay) {
+                text = comparisonNumber(selectedDay->minimumCelsius, QStringLiteral("°C"));
+            } else if (key == QStringLiteral("wind")) {
+                text = comparisonNumber(entry.forecast.current.windKmh,
+                                        QStringLiteral(" km/h"));
+            } else if (key == QStringLiteral("precipitation") && hasSelectedDay) {
+                text = comparisonNumber(selectedDay->precipitationProbability,
+                                        QStringLiteral("%"));
+            } else if (key == QStringLiteral("condition")
+                       && entry.forecast.current.weatherCode) {
+                text = models::WeatherForecastModel::conditionForCode(
+                    *entry.forecast.current.weatherCode);
+            }
+            values.push_back(QVariantMap{
+                {QStringLiteral("text"), text},
+                {QStringLiteral("city"), cityLabel(entry.city)},
+            });
+        }
+        rows.push_back(QVariantMap{
+            {QStringLiteral("key"), key},
+            {QStringLiteral("values"), values},
+        });
+    }
+    return rows;
+}
+
+QVariantList makeComparisonDateOptions(const QVector<domain::WeatherComparisonCity> &cities)
+{
+    QVector<QString> dates;
+    int forecastedCityCount = 0;
+    for (const domain::WeatherComparisonCity &entry : cities) {
+        if (entry.forecast.days.isEmpty()) continue;
+        ++forecastedCityCount;
+        for (const domain::WeatherDay &day : entry.forecast.days) {
+            if (!day.date.isEmpty() && !dates.contains(day.date)) dates.push_back(day.date);
+        }
+    }
+    std::sort(dates.begin(), dates.end());
+
+    QVariantList options;
+    options.reserve(dates.size());
+    for (const QString &date : dates) {
+        int availableCount = 0;
+        for (const domain::WeatherComparisonCity &entry : cities) {
+            const bool available = std::any_of(entry.forecast.days.cbegin(),
+                entry.forecast.days.cend(), [&date](const domain::WeatherDay &day) {
+                    return day.date == date;
+                });
+            if (available) ++availableCount;
+        }
+        options.push_back(QVariantMap{
+            {QStringLiteral("date"), date},
+            {QStringLiteral("availableCount"), availableCount},
+            {QStringLiteral("cityCount"), int(cities.size())},
+            {QStringLiteral("forecastedCityCount"), forecastedCityCount},
+            {QStringLiteral("common"), forecastedCityCount > 0
+                && availableCount == forecastedCityCount},
+        });
+    }
+    return options;
+}
+
+struct ComparisonDateSelection {
+    QString date;
+    bool userSelected;
+};
+
+ComparisonDateSelection chooseComparisonDate(
+    const QVariantList &options, const QString &previousDate, bool userSelected)
+{
+    QString selectedDate;
+    if (options.isEmpty()) userSelected = false;
+    if (!options.isEmpty() && userSelected) {
+        const auto selected = std::find_if(options.cbegin(), options.cend(),
+            [&previousDate](const QVariant &value) {
+                const QVariantMap option = value.toMap();
+                return option.value(QStringLiteral("date")).toString()
+                    == previousDate
+                    && option.value(QStringLiteral("availableCount")).toInt() > 0;
+            });
+        if (selected != options.cend()) selectedDate = previousDate;
+        else userSelected = false;
+    }
+
+    if (selectedDate.isEmpty() && !options.isEmpty()) {
+        // Provider dates are ISO calendar dates. Prefer the earliest date shared
+        // by forecast-bearing cities; otherwise maximize coverage without substituting per city.
+        const auto common = std::find_if(options.cbegin(), options.cend(),
+            [](const QVariant &value) { return value.toMap().value(QStringLiteral("common")).toBool(); });
+        if (common != options.cend()) {
+            selectedDate = common->toMap().value(QStringLiteral("date")).toString();
+        } else {
+            int bestAvailability = -1;
+            for (const QVariant &value : options)
+                bestAvailability = std::max(bestAvailability,
+                    value.toMap().value(QStringLiteral("availableCount")).toInt());
+            const auto current = std::find_if(options.cbegin(), options.cend(),
+                [&previousDate, bestAvailability](const QVariant &value) {
+                    const QVariantMap option = value.toMap();
+                    return option.value(QStringLiteral("date")).toString()
+                            == previousDate
+                        && option.value(QStringLiteral("availableCount")).toInt()
+                            == bestAvailability;
+                });
+            const auto best = current != options.cend() ? current
+                : std::find_if(options.cbegin(), options.cend(),
+                    [bestAvailability](const QVariant &value) {
+                        return value.toMap().value(QStringLiteral("availableCount")).toInt()
+                            == bestAvailability;
+                    });
+            if (best != options.cend())
+                selectedDate = best->toMap().value(QStringLiteral("date")).toString();
+        }
+    }
+
+    return {selectedDate, userSelected};
+}
+
 } // namespace
 
 WeatherController::WeatherController(application::ApplicationServiceGraph *graph,
@@ -728,28 +891,7 @@ QVariantList WeatherController::cityCandidates() const
     return result;
 }
 
-QVariantList WeatherController::comparisonTableHeaders() const
-{
-    QVariantList headers;
-    headers.reserve(m_comparisonCities.count());
-    for (int row = 0; row < m_comparisonCities.count(); ++row) {
-        const QString identity = m_comparisonCities.data(
-            m_comparisonCities.index(row), models::WeatherComparisonModel::IdentityRole).toString();
-        const auto entry = m_comparisonCities.cityByIdentity(identity);
-        if (!entry) continue;
-        headers.push_back(QVariantMap{
-            {QStringLiteral("name"), cityLabel(entry->city)},
-            {QStringLiteral("date"), m_comparisonSelectedDate},
-            {QStringLiteral("dateAvailable"), !m_comparisonSelectedDate.isEmpty()
-                && entry->selectedForecastDate == m_comparisonSelectedDate},
-            {QStringLiteral("hasForecast"), !entry->forecast.days.isEmpty()},
-            {QStringLiteral("loading"), entry->loading},
-        });
-    }
-    return headers;
-}
-
-QVariantList WeatherController::comparisonTableRows() const
+QVector<domain::WeatherComparisonCity> WeatherController::comparisonCities() const
 {
     QVector<domain::WeatherComparisonCity> cities;
     cities.reserve(m_comparisonCities.count());
@@ -759,99 +901,22 @@ QVariantList WeatherController::comparisonTableRows() const
         const auto entry = m_comparisonCities.cityByIdentity(identity);
         if (entry) cities.push_back(*entry);
     }
+    return cities;
+}
 
-    const std::array<QString, 7> metricKeys{
-        QStringLiteral("temperature"), QStringLiteral("feelsLike"),
-        QStringLiteral("maximum"), QStringLiteral("minimum"),
-        QStringLiteral("wind"), QStringLiteral("precipitation"),
-        QStringLiteral("condition")};
-    QVariantList rows;
-    rows.reserve(metricKeys.size());
-    for (const QString &key : metricKeys) {
-        QVariantList values;
-        values.reserve(cities.size());
-        for (const domain::WeatherComparisonCity &entry : cities) {
-            const auto selectedDay = std::find_if(entry.forecast.days.cbegin(),
-                entry.forecast.days.cend(), [&entry](const domain::WeatherDay &day) {
-                    return day.date == entry.selectedForecastDate;
-                });
-            const bool hasSelectedDay = selectedDay != entry.forecast.days.cend();
-            QString text = QStringLiteral("—");
-            if (key == QStringLiteral("temperature")) {
-                text = comparisonNumber(entry.forecast.current.temperatureCelsius,
-                                        QStringLiteral("°C"));
-            } else if (key == QStringLiteral("feelsLike")) {
-                text = comparisonNumber(entry.forecast.current.apparentTemperatureCelsius,
-                                        QStringLiteral("°C"));
-            } else if (key == QStringLiteral("maximum") && hasSelectedDay) {
-                text = comparisonNumber(selectedDay->maximumCelsius, QStringLiteral("°C"));
-            } else if (key == QStringLiteral("minimum") && hasSelectedDay) {
-                text = comparisonNumber(selectedDay->minimumCelsius, QStringLiteral("°C"));
-            } else if (key == QStringLiteral("wind")) {
-                text = comparisonNumber(entry.forecast.current.windKmh,
-                                        QStringLiteral(" km/h"));
-            } else if (key == QStringLiteral("precipitation") && hasSelectedDay) {
-                text = comparisonNumber(selectedDay->precipitationProbability,
-                                        QStringLiteral("%"));
-            } else if (key == QStringLiteral("condition")
-                       && entry.forecast.current.weatherCode) {
-                text = models::WeatherForecastModel::conditionForCode(
-                    *entry.forecast.current.weatherCode);
-            }
-            values.push_back(QVariantMap{
-                {QStringLiteral("text"), text},
-                {QStringLiteral("city"), cityLabel(entry.city)},
-            });
-        }
-        rows.push_back(QVariantMap{
-            {QStringLiteral("key"), key},
-            {QStringLiteral("values"), values},
-        });
-    }
-    return rows;
+QVariantList WeatherController::comparisonTableHeaders() const
+{
+    return makeComparisonHeaders(comparisonCities(), m_comparisonSelectedDate);
+}
+
+QVariantList WeatherController::comparisonTableRows() const
+{
+    return makeComparisonRows(comparisonCities());
 }
 
 QVariantList WeatherController::comparisonDateOptions() const
 {
-    QVector<QString> dates;
-    int forecastedCityCount = 0;
-    for (int row = 0; row < m_comparisonCities.count(); ++row) {
-        const QString identity = m_comparisonCities.data(
-            m_comparisonCities.index(row), models::WeatherComparisonModel::IdentityRole).toString();
-        const auto entry = m_comparisonCities.cityByIdentity(identity);
-        if (!entry || entry->forecast.days.isEmpty()) continue;
-        ++forecastedCityCount;
-        for (const domain::WeatherDay &day : entry->forecast.days) {
-            if (!day.date.isEmpty() && !dates.contains(day.date)) dates.push_back(day.date);
-        }
-    }
-    std::sort(dates.begin(), dates.end());
-
-    QVariantList options;
-    options.reserve(dates.size());
-    for (const QString &date : dates) {
-        int availableCount = 0;
-        for (int row = 0; row < m_comparisonCities.count(); ++row) {
-            const QString identity = m_comparisonCities.data(
-                m_comparisonCities.index(row), models::WeatherComparisonModel::IdentityRole).toString();
-            const auto entry = m_comparisonCities.cityByIdentity(identity);
-            if (!entry) continue;
-            const bool available = std::any_of(entry->forecast.days.cbegin(),
-                entry->forecast.days.cend(), [&date](const domain::WeatherDay &day) {
-                    return day.date == date;
-                });
-            if (available) ++availableCount;
-        }
-        options.push_back(QVariantMap{
-            {QStringLiteral("date"), date},
-            {QStringLiteral("availableCount"), availableCount},
-            {QStringLiteral("cityCount"), m_comparisonCities.count()},
-            {QStringLiteral("forecastedCityCount"), forecastedCityCount},
-            {QStringLiteral("common"), forecastedCityCount > 0
-                && availableCount == forecastedCityCount},
-        });
-    }
-    return options;
+    return makeComparisonDateOptions(comparisonCities());
 }
 
 bool WeatherController::addSearchedCityToComparison()
@@ -1089,153 +1154,22 @@ void WeatherController::onStorageFinished(quint64 id, const QVariantMap &values,
     const Pending pending = pendingIt.value();
     m_pending.erase(pendingIt);
     if (pending.kind == Kind::LoadComparison) {
-        m_comparisonLoaded = true;
-        if (error.isError()) {
-            m_comparisonStorageError = safeMessage(
-                error, QStringLiteral("Saved comparison cities could not be loaded."));
-            emit comparisonChanged();
-            updateComparisonLocalTimes();
-            refreshAllComparisonCities();
-            return;
-        }
-        m_comparisonCities.clear();
-        QSet<QString> loadedIdentities;
-        for (const QVariant &value : values.value(QStringLiteral("cities")).toList()) {
-            const QVariantMap saved = value.toMap();
-            domain::WeatherCity city = weatherCityFromMap(saved);
-            if (!domain::isValidWeatherCoordinates(city.latitude, city.longitude)
-                || saved.value(QStringLiteral("identity")).toString()
-                    != domain::stableWeatherCityIdentity(city)) {
-                continue;
-            }
-            loadedIdentities.insert(domain::stableWeatherCityIdentity(city));
-            domain::WeatherForecast forecast;
-            QString lastSuccessfulRefresh;
-            const QString forecastJson = saved.value(QStringLiteral("forecastJson")).toString();
-            const QString updatedAt = saved.value(QStringLiteral("updatedAt")).toString();
-            if (!forecastJson.isEmpty()) {
-                const auto cached = providers::parseWeatherForecast(forecastJson.toUtf8());
-                if (cached.succeeded()) {
-                    forecast = cached.value;
-                    QDateTime cacheTime = QDateTime::fromString(updatedAt, Qt::ISODateWithMs);
-                    if (!cacheTime.isValid())
-                        cacheTime = QDateTime::fromString(updatedAt, Qt::ISODate);
-                    if (cacheTime.isValid()) lastSuccessfulRefresh = updatedAt;
-                }
-            }
-            m_comparisonCities.addCity(std::move(city), std::move(forecast),
-                                       std::move(lastSuccessfulRefresh));
-        }
-        for (auto it = m_comparisonGenerations.begin(); it != m_comparisonGenerations.end();) {
-            if (!loadedIdentities.contains(it.key())) it = m_comparisonGenerations.erase(it);
-            else ++it;
-        }
-        m_comparisonStorageError.clear();
-        emit comparisonChanged();
-        reconcileComparisonDate();
-        updateComparisonLocalTimes();
-        refreshAllComparisonCities();
+        handleSavedComparison(values, error);
         return;
     }
     if (pending.kind == Kind::SaveComparisonForecast) {
-        if (m_comparisonCities.indexOfIdentity(pending.identity) < 0) return;
-        if (error.isError()) {
-            m_comparisonStorageError = safeMessage(
-                error, QStringLiteral("A comparison forecast could not be cached."));
-        } else {
-            m_comparisonStorageError.clear();
-        }
-        emit comparisonChanged();
+        handleComparisonCacheResult(pending, error);
         return;
     }
     if (pending.kind == Kind::AddComparisonCity
         || pending.kind == Kind::RemoveComparisonCity
         || pending.kind == Kind::ReplaceComparisonCity
         || pending.kind == Kind::ReorderComparisonCities) {
-        m_comparisonMutationPending = false;
-        if (error.isError()) {
-            m_comparisonStorageError = safeMessage(
-                error, QStringLiteral("Saved comparison changes could not be completed."));
-            emit comparisonChanged();
-            return;
-        }
-        m_comparisonStorageError.clear();
-        if (pending.kind == Kind::AddComparisonCity) {
-            if (!m_comparisonCities.addCity(pending.city, pending.forecast, pending.updatedAt))
-                m_comparisonStorageError = QStringLiteral("The saved city could not be restored into comparison.");
-            reconcileComparisonDate();
-            updateComparisonLocalTimes();
-            emit cityChanged();
-        } else if (pending.kind == Kind::ReplaceComparisonCity) {
-            if (!m_comparisonCities.replaceCity(pending.identity, pending.city,
-                                                pending.forecast, pending.updatedAt)) {
-                m_comparisonStorageError = QStringLiteral("The replacement could not be restored into comparison.");
-            }
-            m_comparisonGenerations.remove(pending.identity);
-            reconcileComparisonDate();
-            updateComparisonLocalTimes();
-        } else if (pending.kind == Kind::RemoveComparisonCity) {
-            m_comparisonCities.removeCity(pending.identity);
-            m_comparisonGenerations.remove(pending.identity);
-            reconcileComparisonDate();
-        } else {
-            m_comparisonCities.moveCity(pending.identity, pending.destinationRow);
-        }
-        emit comparisonChanged();
+        handleComparisonMutation(pending, error);
         return;
     }
     if (pending.kind == Kind::LoadPrimary) {
-        if (pending.generation != m_primaryGeneration) return;
-        if (error.isError()) {
-            m_primaryLoading = false;
-            m_primaryRefreshing = false;
-            setPrimaryError(error, QStringLiteral("Saved weather could not be loaded."));
-            return;
-        }
-        if (!values.value(QStringLiteral("found")).toBool()) {
-            m_hasLocation = false;
-            if (m_locationAvailable) requestNativeLocation(pending.generation);
-            else {
-                m_primaryLoading = false;
-                m_primaryRefreshing = false;
-                m_primaryStatus.clear();
-                m_primaryError = QStringLiteral("Device location is unavailable. You can still search for a city.");
-                emit primaryChanged();
-            }
-            return;
-        }
-        const double latitude = values.value(QStringLiteral("latitude")).toDouble();
-        const double longitude = values.value(QStringLiteral("longitude")).toDouble();
-        if (!domain::isValidWeatherCoordinates(latitude, longitude)) {
-            m_primaryLoading = false;
-            m_primaryRefreshing = false;
-            setPrimaryError(domain::AppError(domain::ErrorCategory::Storage),
-                            QStringLiteral("Saved weather coordinates are invalid."));
-            return;
-        }
-        m_hasLocation = true;
-        m_primaryLatitude = latitude;
-        m_primaryLongitude = longitude;
-        const QString forecastJson = values.value(QStringLiteral("forecastJson")).toString();
-        const auto cached = providers::parseWeatherForecast(forecastJson.toUtf8());
-        if (cached.succeeded()) {
-            publishPrimary(cached.value, values.value(QStringLiteral("updatedAt")).toString(), true);
-        } else {
-            m_primaryLocation = QStringLiteral("Your location");
-            m_primaryUpdatedAt.clear();
-            m_primaryStatus = QStringLiteral("Saved location found; forecast cache is unavailable.");
-            m_primaryForecast.clear();
-            m_primarySolarForecast = {};
-            m_primarySolar.clear();
-            m_primarySelectedDate.clear();
-            m_primaryCurrent.clear();
-            m_primaryToday.clear();
-        }
-        m_primaryError.clear();
-        m_primaryLoading = false;
-        m_primaryRefreshing = true;
-        emit primaryChanged();
-        beginPrimaryForecast(latitude, longitude, false, pending.generation);
+        handleSavedLocation(pending, values, error);
         return;
     }
     if (pending.kind != Kind::PrimarySave || pending.generation != m_primaryGeneration) return;
@@ -1316,71 +1250,15 @@ void WeatherController::onValueJobFinished(quint64 id, const QVariantMap &values
     const Pending pending = pendingIt.value();
     m_pending.erase(pendingIt);
     if (pending.kind == Kind::CityGeocodeParse) {
-        if (pending.generation != m_cityGeneration) return;
-        m_cityGeocoding = false;
-        if (error.isError()) {
-            setCityError(error, QStringLiteral("City search could not be completed."));
-            return;
-        }
-        m_cityCandidates.clear();
-        for (const QVariant &value : values.value(QStringLiteral("candidates")).toList())
-            m_cityCandidates.push_back(weatherCityFromMap(value.toMap()));
-        if (m_cityCandidates.isEmpty()) {
-            m_citySearching = false;
-            m_cityGeocodeQueryKey.clear();
-            m_cityError = QStringLiteral("No matching city was found.");
-            emit cityChanged();
-            emit comparisonChanged();
-            return;
-        }
-        if (m_cityCandidates.size() == 1) {
-            selectCityCandidate(0);
-            return;
-        }
-        m_citySearching = false;
-        m_cityError.clear();
-        emit cityChanged();
-        emit comparisonChanged();
+        handleCityLookup(pending, values, error);
         return;
     }
     if (pending.kind == Kind::CityForecastParse) {
-        if (pending.generation != m_cityGeneration) return;
-        if (error.isError()) {
-            setCityError(error, QStringLiteral("Weather for this city could not be loaded."));
-            return;
-        }
-        const domain::WeatherForecast forecast = weatherForecastFromValues(values);
-        publishCity(pending.city, forecast);
+        handleCityForecast(pending, values, error);
         return;
     }
     if (pending.kind == Kind::ComparisonForecastParse) {
-        const QString identity = domain::stableWeatherCityIdentity(pending.city);
-        if (pending.generation != m_comparisonGenerations.value(identity)
-            || m_comparisonCities.indexOfIdentity(identity) < 0) return;
-        if (error.isError()) {
-            m_comparisonCities.setError(identity,
-                safeMessage(error, QStringLiteral("The forecast could not be refreshed.")));
-            return;
-        }
-        const domain::WeatherForecast forecast = weatherForecastFromValues(values);
-        const QString updatedAt = m_clock->nowUtc().toUTC().toString(Qt::ISODateWithMs);
-        if (!m_comparisonCities.setForecast(identity, forecast, updatedAt)) {
-            m_comparisonCities.setError(identity,
-                QStringLiteral("The refreshed forecast could not be processed."));
-            return;
-        }
-        reconcileComparisonDate();
-        updateComparisonLocalTimes();
-        const quint64 cacheId = submitStorage(Kind::SaveComparisonForecast,
-            services::WeatherService::saveComparisonForecast(identity, forecast, updatedAt),
-            QStringLiteral("weather-comparison-cache:%1").arg(identity), pending.generation);
-        if (!cacheId) {
-            m_comparisonStorageError = QStringLiteral("A comparison forecast could not be cached.");
-            emit comparisonChanged();
-        } else {
-            m_pending[cacheId].identity = identity;
-            m_pending[cacheId].updatedAt = updatedAt;
-        }
+        handleComparisonForecast(pending, values, error);
         return;
     }
     if (pending.kind != Kind::PrimaryParse || pending.generation != m_primaryGeneration) return;
@@ -1391,6 +1269,232 @@ void WeatherController::onValueJobFinished(quint64 id, const QVariantMap &values
     const domain::WeatherForecast forecast = weatherForecastFromValues(values);
     savePrimaryForecast(forecast, pending.latitude, pending.longitude,
                         pending.saveLocation, pending.generation);
+}
+
+void WeatherController::handleSavedComparison(const QVariantMap &values, domain::AppError error)
+{
+    m_comparisonLoaded = true;
+    if (error.isError()) {
+        m_comparisonStorageError = safeMessage(
+            error, QStringLiteral("Saved comparison cities could not be loaded."));
+        emit comparisonChanged();
+        updateComparisonLocalTimes();
+        refreshAllComparisonCities();
+        return;
+    }
+    m_comparisonCities.clear();
+    QSet<QString> loadedIdentities;
+    for (const QVariant &value : values.value(QStringLiteral("cities")).toList()) {
+        const QVariantMap saved = value.toMap();
+        domain::WeatherCity city = weatherCityFromMap(saved);
+        if (!domain::isValidWeatherCoordinates(city.latitude, city.longitude)
+            || saved.value(QStringLiteral("identity")).toString()
+                != domain::stableWeatherCityIdentity(city)) {
+            continue;
+        }
+        loadedIdentities.insert(domain::stableWeatherCityIdentity(city));
+        domain::WeatherForecast forecast;
+        QString lastSuccessfulRefresh;
+        const QString forecastJson = saved.value(QStringLiteral("forecastJson")).toString();
+        const QString updatedAt = saved.value(QStringLiteral("updatedAt")).toString();
+        if (!forecastJson.isEmpty()) {
+            const auto cached = providers::parseWeatherForecast(forecastJson.toUtf8());
+            if (cached.succeeded()) {
+                forecast = cached.value;
+                QDateTime cacheTime = QDateTime::fromString(updatedAt, Qt::ISODateWithMs);
+                if (!cacheTime.isValid())
+                    cacheTime = QDateTime::fromString(updatedAt, Qt::ISODate);
+                if (cacheTime.isValid()) lastSuccessfulRefresh = updatedAt;
+            }
+        }
+        m_comparisonCities.addCity(std::move(city), std::move(forecast),
+                                   std::move(lastSuccessfulRefresh));
+    }
+    for (auto it = m_comparisonGenerations.begin(); it != m_comparisonGenerations.end();) {
+        if (!loadedIdentities.contains(it.key())) it = m_comparisonGenerations.erase(it);
+        else ++it;
+    }
+    m_comparisonStorageError.clear();
+    emit comparisonChanged();
+    reconcileComparisonDate();
+    updateComparisonLocalTimes();
+    refreshAllComparisonCities();
+}
+
+void WeatherController::handleComparisonCacheResult(const Pending &pending, domain::AppError error)
+{
+    if (m_comparisonCities.indexOfIdentity(pending.identity) < 0) return;
+    if (error.isError()) {
+        m_comparisonStorageError = safeMessage(
+            error, QStringLiteral("A comparison forecast could not be cached."));
+    } else {
+        m_comparisonStorageError.clear();
+    }
+    emit comparisonChanged();
+}
+
+void WeatherController::handleComparisonMutation(const Pending &pending, domain::AppError error)
+{
+    m_comparisonMutationPending = false;
+    if (error.isError()) {
+        m_comparisonStorageError = safeMessage(
+            error, QStringLiteral("Saved comparison changes could not be completed."));
+        emit comparisonChanged();
+        return;
+    }
+    m_comparisonStorageError.clear();
+    if (pending.kind == Kind::AddComparisonCity) {
+        if (!m_comparisonCities.addCity(pending.city, pending.forecast, pending.updatedAt))
+            m_comparisonStorageError = QStringLiteral("The saved city could not be restored into comparison.");
+        reconcileComparisonDate();
+        updateComparisonLocalTimes();
+        emit cityChanged();
+    } else if (pending.kind == Kind::ReplaceComparisonCity) {
+        if (!m_comparisonCities.replaceCity(pending.identity, pending.city,
+                                            pending.forecast, pending.updatedAt)) {
+            m_comparisonStorageError = QStringLiteral("The replacement could not be restored into comparison.");
+        }
+        m_comparisonGenerations.remove(pending.identity);
+        reconcileComparisonDate();
+        updateComparisonLocalTimes();
+    } else if (pending.kind == Kind::RemoveComparisonCity) {
+        m_comparisonCities.removeCity(pending.identity);
+        m_comparisonGenerations.remove(pending.identity);
+        reconcileComparisonDate();
+    } else {
+        m_comparisonCities.moveCity(pending.identity, pending.destinationRow);
+    }
+    emit comparisonChanged();
+}
+
+void WeatherController::handleSavedLocation(const Pending &pending, const QVariantMap &values,
+    domain::AppError error)
+{
+    if (pending.generation != m_primaryGeneration) return;
+    if (error.isError()) {
+        m_primaryLoading = false;
+        m_primaryRefreshing = false;
+        setPrimaryError(error, QStringLiteral("Saved weather could not be loaded."));
+        return;
+    }
+    if (!values.value(QStringLiteral("found")).toBool()) {
+        m_hasLocation = false;
+        if (m_locationAvailable) requestNativeLocation(pending.generation);
+        else {
+            m_primaryLoading = false;
+            m_primaryRefreshing = false;
+            m_primaryStatus.clear();
+            m_primaryError = QStringLiteral("Device location is unavailable. You can still search for a city.");
+            emit primaryChanged();
+        }
+        return;
+    }
+    const double latitude = values.value(QStringLiteral("latitude")).toDouble();
+    const double longitude = values.value(QStringLiteral("longitude")).toDouble();
+    if (!domain::isValidWeatherCoordinates(latitude, longitude)) {
+        m_primaryLoading = false;
+        m_primaryRefreshing = false;
+        setPrimaryError(domain::AppError(domain::ErrorCategory::Storage),
+                        QStringLiteral("Saved weather coordinates are invalid."));
+        return;
+    }
+    m_hasLocation = true;
+    m_primaryLatitude = latitude;
+    m_primaryLongitude = longitude;
+    const QString forecastJson = values.value(QStringLiteral("forecastJson")).toString();
+    const auto cached = providers::parseWeatherForecast(forecastJson.toUtf8());
+    if (cached.succeeded()) {
+        publishPrimary(cached.value, values.value(QStringLiteral("updatedAt")).toString(), true);
+    } else {
+        m_primaryLocation = QStringLiteral("Your location");
+        m_primaryUpdatedAt.clear();
+        m_primaryStatus = QStringLiteral("Saved location found; forecast cache is unavailable.");
+        m_primaryForecast.clear();
+        m_primarySolarForecast = {};
+        m_primarySolar.clear();
+        m_primarySelectedDate.clear();
+        m_primaryCurrent.clear();
+        m_primaryToday.clear();
+    }
+    m_primaryError.clear();
+    m_primaryLoading = false;
+    m_primaryRefreshing = true;
+    emit primaryChanged();
+    beginPrimaryForecast(latitude, longitude, false, pending.generation);
+}
+
+void WeatherController::handleCityLookup(const Pending &pending, const QVariantMap &values,
+    domain::AppError error)
+{
+    if (pending.generation != m_cityGeneration) return;
+    m_cityGeocoding = false;
+    if (error.isError()) {
+        setCityError(error, QStringLiteral("City search could not be completed."));
+        return;
+    }
+    m_cityCandidates.clear();
+    for (const QVariant &value : values.value(QStringLiteral("candidates")).toList())
+        m_cityCandidates.push_back(weatherCityFromMap(value.toMap()));
+    if (m_cityCandidates.isEmpty()) {
+        m_citySearching = false;
+        m_cityGeocodeQueryKey.clear();
+        m_cityError = QStringLiteral("No matching city was found.");
+        emit cityChanged();
+        emit comparisonChanged();
+        return;
+    }
+    if (m_cityCandidates.size() == 1) {
+        selectCityCandidate(0);
+        return;
+    }
+    m_citySearching = false;
+    m_cityError.clear();
+    emit cityChanged();
+    emit comparisonChanged();
+}
+
+void WeatherController::handleCityForecast(const Pending &pending, const QVariantMap &values,
+    domain::AppError error)
+{
+    if (pending.generation != m_cityGeneration) return;
+    if (error.isError()) {
+        setCityError(error, QStringLiteral("Weather for this city could not be loaded."));
+        return;
+    }
+    const domain::WeatherForecast forecast = weatherForecastFromValues(values);
+    publishCity(pending.city, forecast);
+}
+
+void WeatherController::handleComparisonForecast(const Pending &pending, const QVariantMap &values,
+    domain::AppError error)
+{
+    const QString identity = domain::stableWeatherCityIdentity(pending.city);
+    if (pending.generation != m_comparisonGenerations.value(identity)
+        || m_comparisonCities.indexOfIdentity(identity) < 0) return;
+    if (error.isError()) {
+        m_comparisonCities.setError(identity,
+            safeMessage(error, QStringLiteral("The forecast could not be refreshed.")));
+        return;
+    }
+    const domain::WeatherForecast forecast = weatherForecastFromValues(values);
+    const QString updatedAt = m_clock->nowUtc().toUTC().toString(Qt::ISODateWithMs);
+    if (!m_comparisonCities.setForecast(identity, forecast, updatedAt)) {
+        m_comparisonCities.setError(identity,
+            QStringLiteral("The refreshed forecast could not be processed."));
+        return;
+    }
+    reconcileComparisonDate();
+    updateComparisonLocalTimes();
+    const quint64 cacheId = submitStorage(Kind::SaveComparisonForecast,
+        services::WeatherService::saveComparisonForecast(identity, forecast, updatedAt),
+        QStringLiteral("weather-comparison-cache:%1").arg(identity), pending.generation);
+    if (!cacheId) {
+        m_comparisonStorageError = QStringLiteral("A comparison forecast could not be cached.");
+        emit comparisonChanged();
+    } else {
+        m_pending[cacheId].identity = identity;
+        m_pending[cacheId].updatedAt = updatedAt;
+    }
 }
 
 void WeatherController::onNativeLocationReady(quint64 id, double latitude, double longitude,
@@ -1524,50 +1628,10 @@ void WeatherController::updateComparisonLocalTimes()
 void WeatherController::reconcileComparisonDate()
 {
     const QVariantList options = comparisonDateOptions();
-    QString selectedDate;
-    if (options.isEmpty()) m_comparisonDateUserSelected = false;
-    if (!options.isEmpty() && m_comparisonDateUserSelected) {
-        const auto selected = std::find_if(options.cbegin(), options.cend(),
-            [this](const QVariant &value) {
-                const QVariantMap option = value.toMap();
-                return option.value(QStringLiteral("date")).toString()
-                    == m_comparisonSelectedDate
-                    && option.value(QStringLiteral("availableCount")).toInt() > 0;
-            });
-        if (selected != options.cend()) selectedDate = m_comparisonSelectedDate;
-        else m_comparisonDateUserSelected = false;
-    }
-
-    if (selectedDate.isEmpty() && !options.isEmpty()) {
-        // Provider dates are ISO calendar dates. Prefer the earliest date shared
-        // by forecast-bearing cities; otherwise maximize coverage without substituting per city.
-        const auto common = std::find_if(options.cbegin(), options.cend(),
-            [](const QVariant &value) { return value.toMap().value(QStringLiteral("common")).toBool(); });
-        if (common != options.cend()) {
-            selectedDate = common->toMap().value(QStringLiteral("date")).toString();
-        } else {
-            int bestAvailability = -1;
-            for (const QVariant &value : options)
-                bestAvailability = std::max(bestAvailability,
-                    value.toMap().value(QStringLiteral("availableCount")).toInt());
-            const auto current = std::find_if(options.cbegin(), options.cend(),
-                [this, bestAvailability](const QVariant &value) {
-                    const QVariantMap option = value.toMap();
-                    return option.value(QStringLiteral("date")).toString()
-                            == m_comparisonSelectedDate
-                        && option.value(QStringLiteral("availableCount")).toInt()
-                            == bestAvailability;
-                });
-            const auto best = current != options.cend() ? current
-                : std::find_if(options.cbegin(), options.cend(),
-                    [bestAvailability](const QVariant &value) {
-                        return value.toMap().value(QStringLiteral("availableCount")).toInt()
-                            == bestAvailability;
-                    });
-            if (best != options.cend())
-                selectedDate = best->toMap().value(QStringLiteral("date")).toString();
-        }
-    }
+    const auto selection = chooseComparisonDate(
+        options, m_comparisonSelectedDate, m_comparisonDateUserSelected);
+    const QString &selectedDate = selection.date;
+    m_comparisonDateUserSelected = selection.userSelected;
 
     const bool selectedDateChanged = m_comparisonSelectedDate != selectedDate;
     m_comparisonSelectedDate = selectedDate;

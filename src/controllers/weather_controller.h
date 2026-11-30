@@ -134,6 +134,18 @@ private:
 
     void onLifecycleState(application::ApplicationLifecycle::State state);
     void onStorageFinished(quint64 id, const QVariantMap &values, domain::AppError error);
+    void handleComparisonForecast(const Pending &pending, const QVariantMap &values,
+        domain::AppError error);
+    void handleCityForecast(const Pending &pending, const QVariantMap &values,
+        domain::AppError error);
+    void handleCityLookup(const Pending &pending, const QVariantMap &values,
+        domain::AppError error);
+    void handleSavedLocation(const Pending &pending, const QVariantMap &values,
+        domain::AppError error);
+    void handleComparisonMutation(const Pending &pending, domain::AppError error);
+    void handleComparisonCacheResult(const Pending &pending, domain::AppError error);
+    void handleSavedComparison(const QVariantMap &values, domain::AppError error);
+    QVector<domain::WeatherComparisonCity> comparisonCities() const;
     void onHttpsFinished(quint64 id, const QByteArray &body, domain::AppError error);
     void onValueJobFinished(quint64 id, const QVariantMap &values, domain::AppError error);
     void onNativeLocationReady(quint64 id, double latitude, double longitude,

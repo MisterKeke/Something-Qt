@@ -1,5 +1,6 @@
 #include "application_icon_image_provider.h"
 
+#include "image_sizing_p.h"
 #include "../services/managed_asset_path.h"
 
 #include <QDir>
@@ -8,7 +9,7 @@
 #include <QMutexLocker>
 #include <QRegularExpression>
 
-#include <algorithm>
+#include <utility>
 
 namespace something::providers {
 
@@ -26,10 +27,7 @@ QImage ApplicationIconImageProvider::requestImage(const QString &id, QSize *size
 {
     static const QRegularExpression pattern(QStringLiteral("^[a-f0-9]{32}\\.(ico|jpg|png|webp)$"));
     if (!pattern.match(id).hasMatch()) return {};
-    QSize target = requestedSize;
-    if (!target.isValid() || target.isEmpty()) target = QSize(96, 96);
-    target.setWidth(std::clamp(target.width(), 1, 256));
-    target.setHeight(std::clamp(target.height(), 1, 256));
+    const QSize target = image_sizing::boundedTarget(requestedSize, QSize(96, 96), QSize(256, 256));
     const QString key = id + QLatin1Char(':') + QString::number(target.width())
         + QLatin1Char('x') + QString::number(target.height());
     {
@@ -50,16 +48,11 @@ QImage ApplicationIconImageProvider::requestImage(const QString &id, QSize *size
     if (!original.isValid() || original.isEmpty() || original.width() > 16384
         || original.height() > 16384
         || static_cast<qint64>(original.width()) * original.height() > 128'000'000) return {};
-    QSize scaled = original;
-    scaled.scale(target, Qt::KeepAspectRatio);
-    scaled.setWidth(std::clamp(scaled.width(), 1, target.width()));
-    scaled.setHeight(std::clamp(scaled.height(), 1, target.height()));
-    reader.setScaledSize(scaled);
+    reader.setScaledSize(image_sizing::boundedDecodeSize(original, target));
     QImage image = reader.read();
     if (image.isNull()) return {};
     if (size) *size = image.size();
-    const int costKiB = std::max(1, static_cast<int>(
-        (static_cast<qint64>(image.width()) * image.height() * 4 + 1023) / 1024));
+    const int costKiB = image_sizing::rgbaCostKiB(image);
     {
         QMutexLocker lock(&m_mutex);
         m_cache.insert(key, new QImage(image), costKiB);
