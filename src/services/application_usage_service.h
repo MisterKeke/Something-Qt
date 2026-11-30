@@ -82,6 +82,9 @@ private:
         QString applicationId;
         storage::ApplicationUsageExclusion exclusion;
         storage::ApplicationUsageCheckpoint checkpoint;
+        quint64 preferenceGeneration{0};
+        bool enabledPreference{true};
+        int retentionPreferenceDays{365};
     };
 
     bool submitStorage(PendingOperation operation,
@@ -103,6 +106,11 @@ private:
                        qint64 monotonicNow, const QDateTime &wallNowUtc);
     bool isExcluded(const platform::ApplicationUsageObservation &application) const;
     void persistExclusion(const storage::ApplicationUsageExclusion &exclusion);
+    void persistEnabledPreference(quint64 generation, bool enabled);
+    void persistRetentionPreference(quint64 generation, int days);
+    void retryPreferenceWrites();
+    void updatePreferenceDiagnostic();
+    void maybeCompleteShutdownFlush();
     void checkpoint();
     void submitCheckpointBatch(bool allowParallel);
     storage::ApplicationUsageCheckpoint takeCheckpoint();
@@ -118,6 +126,7 @@ private:
     something::application::ApplicationServiceGraph *m_graph{nullptr};
     something::platform::ApplicationUsagePlatform *m_platform{nullptr};
     QTimer m_checkpointTimer;
+    QTimer m_preferenceRetryTimer;
     QElapsedTimer m_monotonic;
     QHash<QString, ActiveSession> m_active;
     QVector<storage::ApplicationUsageExclusion> m_exclusions;
@@ -129,7 +138,13 @@ private:
     QString m_storageDiagnostic;
     QString m_observationDiagnostic;
     QString m_configurationDiagnostic;
+    QString m_preferenceDiagnostic;
     int m_retentionDays{365};
+    int m_requestedRetentionDays{365};
+    quint64 m_enabledPreferenceGeneration{0};
+    quint64 m_retentionPreferenceGeneration{0};
+    quint64 m_persistedEnabledGeneration{0};
+    quint64 m_persistedRetentionGeneration{0};
     qint64 m_omittedGapCount{0};
     qint64 m_omittedGapDurationMs{0};
     bool m_enabled{true};
@@ -144,7 +159,11 @@ private:
     bool m_shutdownPreparing{false};
     bool m_shutdownFlushReported{false};
     bool m_shutdownCheckpointFailed{false};
+    bool m_shutdownEnabledRetryAttempted{false};
+    bool m_shutdownRetentionRetryAttempted{false};
     bool m_storageBackpressurePaused{false};
+    bool m_enabledPreferenceNeedsSave{false};
+    bool m_retentionPreferenceNeedsSave{false};
 };
 
 } // namespace something::services

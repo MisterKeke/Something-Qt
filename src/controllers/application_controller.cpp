@@ -30,9 +30,7 @@ ApplicationController::ApplicationController(
     m_shutdownPreparationTimer.setInterval(8000);
     connect(&m_shutdownPreparationTimer, &QTimer::timeout, this, [this] {
         if (m_shutdownPreparationFinished) return;
-        m_shutdownErrorMessage = tr("Timed out while saving final application state.");
-        qWarning().noquote() << "Shutdown preparation timed out;" << m_shutdownErrorMessage;
-        emit stateChanged();
+        addShutdownError(tr("Timed out while saving final application state."));
         m_shutdownPreparationsRemaining = 0;
         beginGraphShutdown();
     });
@@ -59,6 +57,19 @@ void ApplicationController::requestFullWindow()
         emit fullWindowRequested();
 }
 
+void ApplicationController::acknowledgeShutdownWarning()
+{
+    if (!m_waitingForShutdownAcknowledgement) return;
+    m_waitingForShutdownAcknowledgement = false;
+    emit shutdownFinished();
+}
+
+void ApplicationController::beginSystemShutdown()
+{
+    m_systemShutdown = true;
+    acknowledgeShutdownWarning();
+}
+
 void ApplicationController::requestShutdown()
 {
     if (m_shutdownRequested || !m_graph) {
@@ -81,10 +92,9 @@ void ApplicationController::reportShutdownPreparationResult(
     if (!m_shutdownRequested || m_shutdownPreparationFinished
         || m_shutdownPreparationsRemaining <= 0) return;
     if (!success) {
-        m_shutdownErrorMessage = diagnostic.trimmed().isEmpty()
-            ? tr("A final application state could not be saved.") : diagnostic.trimmed();
-        qWarning().noquote() << "Shutdown preparation failed:" << m_shutdownErrorMessage;
-        emit stateChanged();
+        const QString message = diagnostic.trimmed();
+        addShutdownError(message.isEmpty() ? tr("A final application state could not be saved.")
+                                          : message);
     }
     --m_shutdownPreparationsRemaining;
     if (m_shutdownPreparationsRemaining == 0) beginGraphShutdown();
@@ -96,7 +106,7 @@ void ApplicationController::beginGraphShutdown()
     m_shutdownPreparationFinished = true;
     m_shutdownPreparationTimer.stop();
     if (m_graph->isShutdownComplete()) {
-        emit shutdownFinished();
+        onGraphShutdownComplete();
         return;
     }
     m_graph->stopAcceptingOperations();
@@ -105,9 +115,21 @@ void ApplicationController::beginGraphShutdown()
 
 void ApplicationController::onGraphShutdownComplete()
 {
-    if (m_shutdownRequested) {
-        emit shutdownFinished();
+    if (!m_shutdownRequested) return;
+    if (!m_systemShutdown && !m_shutdownErrorMessage.isEmpty()) {
+        m_waitingForShutdownAcknowledgement = true;
+        emit shutdownWarningRequested();
+        return;
     }
+    emit shutdownFinished();
+}
+
+void ApplicationController::addShutdownError(const QString &message)
+{
+    if (!m_shutdownErrorMessage.isEmpty()) m_shutdownErrorMessage += QLatin1Char('\n');
+    m_shutdownErrorMessage += message;
+    qWarning().noquote() << "Shutdown preparation failed:" << message;
+    emit stateChanged();
 }
 
 } // namespace something::controllers

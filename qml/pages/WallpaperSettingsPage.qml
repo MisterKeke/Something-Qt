@@ -214,6 +214,7 @@ Item {
                     width: parent.width
                     visible: root.controller.errorMessage.length > 0
                     text: root.controller.errorMessage
+                    textFormat: Text.PlainText
                     color: ThemeModule.Theme.error
                     font.family: ThemeModule.Theme.fontFamily
                     font.pixelSize: 13
@@ -407,6 +408,7 @@ Item {
                             Label {
                                 Layout.fillWidth: true
                                 text: modelData.executableName || modelData.applicationId
+                                textFormat: Text.PlainText
                                 color: ThemeModule.Theme.textPrimary
                                 elide: Text.ElideMiddle
                             }
@@ -502,6 +504,7 @@ Item {
                         Layout.fillWidth: true
                         visible: root.settingsController.errorMessage.length > 0
                         text: root.settingsController.errorMessage
+                        textFormat: Text.PlainText
                         color: ThemeModule.Theme.error
                         wrapMode: Text.Wrap
                         Accessible.role: Accessible.AlertMessage

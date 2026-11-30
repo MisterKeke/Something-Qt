@@ -2,6 +2,7 @@
 #include "storage/repositories.h"
 #include "storage/schema_migrator.h"
 
+#include <QSet>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QUuid>
@@ -161,6 +162,33 @@ void UniversalSearchRepositoryTest::searchesUnicodeCaseVariantsThroughSqlPrefilt
         QString::fromUtf8("Cafe\xcc\x81"));
     QVERIFY(canonicalEquivalent.succeeded());
     QCOMPARE(canonicalEquivalent.value.size(), 1);
+
+    QSqlQuery bulk(m_database);
+    QVERIFY(bulk.prepare(QStringLiteral(
+        "INSERT INTO tasks(title,description,priority,revision) "
+        "VALUES(?, 'Unicode-heavy cancellation fixture','medium',1)")));
+    QVERIFY(m_database.transaction());
+    for (int index = 0; index < 200; ++index) {
+        bulk.bindValue(0, QStringLiteral("Café Unicode %1").arg(index));
+        QVERIFY(bulk.exec());
+        bulk.finish();
+    }
+    QVERIFY(m_database.commit());
+
+    const auto overlappingPasses = repository.search(QStringLiteral("Café Unicode"));
+    QVERIFY(overlappingPasses.succeeded());
+    QCOMPARE(overlappingPasses.value.size(), 32);
+    QSet<QString> resultIds;
+    for (const QVariant &result : overlappingPasses.value)
+        resultIds.insert(result.toMap().value(QStringLiteral("id")).toString());
+    QCOMPARE(resultIds.size(), overlappingPasses.value.size());
+
+    int cancellationChecks = 0;
+    const auto cancelled = repository.search(QStringLiteral("café"), [&cancellationChecks] {
+        return ++cancellationChecks > 40;
+    });
+    QVERIFY(cancelled.error.isCancelled());
+    QVERIFY(cancellationChecks > 40);
 }
 
 void UniversalSearchRepositoryTest::boundsLargeResultSetsAndHonorsCancellation()
@@ -181,8 +209,12 @@ void UniversalSearchRepositoryTest::boundsLargeResultSetsAndHonorsCancellation()
     const auto large = repository.search(QStringLiteral("bulk"));
     QVERIFY(large.succeeded());
     QVERIFY(large.value.size() <= 32);
-    const auto cancelled = repository.search(QStringLiteral("bulk"), [] { return true; });
+    int cancellationChecks = 0;
+    const auto cancelled = repository.search(QStringLiteral("bulk"), [&cancellationChecks] {
+        return ++cancellationChecks > 100;
+    });
     QVERIFY(cancelled.error.isCancelled());
+    QVERIFY(cancellationChecks > 100);
 }
 
 void UniversalSearchRepositoryTest::rejectsEmptyAndMalformedQueries()

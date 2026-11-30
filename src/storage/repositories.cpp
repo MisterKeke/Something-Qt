@@ -6079,8 +6079,12 @@ bool collectSearchCandidates(QSqlDatabase &database, const QString &baseSql,
     bindings.push_back(perSourceLimit);
 
     QVector<SearchCandidate> sourceMatches;
+    // Only the first query needs a deduplication set. Each SQL pass returns
+    // a single row per candidate ID, and the first pass already has a limit.
+    QSet<QString> firstPassIds;
     const auto collectRows = [&](const QString &statementSql,
-                                 const QVariantList &statementBindings) -> bool {
+                                 const QVariantList &statementBindings,
+                                 bool firstPass) -> bool {
         QSqlQuery statement(database);
         statement.setForwardOnly(true);
         statement.prepare(statementSql);
@@ -6095,14 +6099,12 @@ bool collectSearchCandidates(QSqlDatabase &database, const QString &baseSql,
                 return false;
             }
             SearchCandidate item = make(statement);
+            const QString id = item.result.value(QStringLiteral("id")).toString();
+            if (firstPassIds.contains(id)) continue;
+            if (firstPass) firstPassIds.insert(id);
             const int itemScore = domain::UniversalSearch::score(
                 query, item.titleFields, item.categoryFields, item.descriptionFields);
             if (itemScore <= 0) continue;
-            const QString id = item.result.value(QStringLiteral("id")).toString();
-            if (std::any_of(sourceMatches.cbegin(), sourceMatches.cend(),
-                    [&id](const SearchCandidate &candidate) {
-                        return candidate.result.value(QStringLiteral("id")).toString() == id;
-                    })) continue;
             item.result.insert(QStringLiteral("score"), itemScore);
             sourceMatches.push_back(std::move(item));
             std::sort(sourceMatches.begin(), sourceMatches.end(),
@@ -6116,7 +6118,7 @@ bool collectSearchCandidates(QSqlDatabase &database, const QString &baseSql,
         return true;
     };
 
-    if (!collectRows(sql, bindings)) return false;
+    if (!collectRows(sql, bindings, true)) return false;
 
     // SQLite's built-in LIKE/NOCASE only folds ASCII. Scan the relatively small
     // subset of rows containing non-ASCII text as a second candidate source,
@@ -6130,7 +6132,7 @@ bool collectSearchCandidates(QSqlDatabase &database, const QString &baseSql,
         const QString unicodeSql = baseSql + QStringLiteral(" WHERE (")
             + unicodeClauses.join(QStringLiteral(" OR "))
             + QStringLiteral(") ORDER BY target_sort");
-        if (!collectRows(unicodeSql, {})) return false;
+        if (!collectRows(unicodeSql, {}, false)) return false;
     }
 
     for (SearchCandidate &item : sourceMatches)

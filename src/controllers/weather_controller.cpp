@@ -5,6 +5,7 @@
 
 #include <QDateTime>
 #include <QLocale>
+#include <QSet>
 #include <QThread>
 #include <QUrlQuery>
 #include <QTimeZone>
@@ -505,7 +506,7 @@ void WeatherController::cancelCityOperations()
 void WeatherController::cancelComparisonCityOperations(const QString &identity)
 {
     if (identity.isEmpty()) return;
-    m_comparisonGenerations.insert(identity, m_comparisonGenerations.value(identity) + 1);
+    m_comparisonGenerations.insert(identity, nextComparisonGeneration());
     const auto ids = m_pending.keys();
     for (quint64 id : ids) {
         const auto it = m_pending.constFind(id);
@@ -541,13 +542,20 @@ void WeatherController::cancelComparisonOperations()
         cancelPending(id);
     }
     for (const QString &identity : identities)
-        m_comparisonGenerations.insert(identity, m_comparisonGenerations.value(identity) + 1);
+        m_comparisonGenerations.insert(identity, nextComparisonGeneration());
     for (int row = 0; row < m_comparisonCities.count(); ++row) {
         const QString identity = m_comparisonCities.data(
             m_comparisonCities.index(row), models::WeatherComparisonModel::IdentityRole).toString();
         m_comparisonCities.setLoading(identity, false);
     }
     m_comparisonMutationPending = false;
+}
+
+quint64 WeatherController::nextComparisonGeneration() noexcept
+{
+    // The global sequence lets removed-city entries be erased without allowing
+    // a late reply to match a city that is later added with the same identity.
+    return m_nextComparisonGeneration++;
 }
 
 void WeatherController::beginPrimaryLoad()
@@ -949,7 +957,7 @@ void WeatherController::refreshComparisonCity(QString identity)
         || m_graph->lifecycle().state() != application::ApplicationLifecycle::State::Running) return;
     const auto entry = m_comparisonCities.cityByIdentity(identity);
     if (!entry || entry->loading) return;
-    const quint64 generation = m_comparisonGenerations.value(identity) + 1;
+    const quint64 generation = nextComparisonGeneration();
     m_comparisonGenerations.insert(identity, generation);
     m_comparisonCities.setLoading(identity, true);
     beginComparisonForecast(entry->city, generation);
@@ -1091,6 +1099,7 @@ void WeatherController::onStorageFinished(quint64 id, const QVariantMap &values,
             return;
         }
         m_comparisonCities.clear();
+        QSet<QString> loadedIdentities;
         for (const QVariant &value : values.value(QStringLiteral("cities")).toList()) {
             const QVariantMap saved = value.toMap();
             domain::WeatherCity city = weatherCityFromMap(saved);
@@ -1099,6 +1108,7 @@ void WeatherController::onStorageFinished(quint64 id, const QVariantMap &values,
                     != domain::stableWeatherCityIdentity(city)) {
                 continue;
             }
+            loadedIdentities.insert(domain::stableWeatherCityIdentity(city));
             domain::WeatherForecast forecast;
             QString lastSuccessfulRefresh;
             const QString forecastJson = saved.value(QStringLiteral("forecastJson")).toString();
@@ -1115,6 +1125,10 @@ void WeatherController::onStorageFinished(quint64 id, const QVariantMap &values,
             }
             m_comparisonCities.addCity(std::move(city), std::move(forecast),
                                        std::move(lastSuccessfulRefresh));
+        }
+        for (auto it = m_comparisonGenerations.begin(); it != m_comparisonGenerations.end();) {
+            if (!loadedIdentities.contains(it.key())) it = m_comparisonGenerations.erase(it);
+            else ++it;
         }
         m_comparisonStorageError.clear();
         emit comparisonChanged();
@@ -1157,10 +1171,12 @@ void WeatherController::onStorageFinished(quint64 id, const QVariantMap &values,
                                                 pending.forecast, pending.updatedAt)) {
                 m_comparisonStorageError = QStringLiteral("The replacement could not be restored into comparison.");
             }
+            m_comparisonGenerations.remove(pending.identity);
             reconcileComparisonDate();
             updateComparisonLocalTimes();
         } else if (pending.kind == Kind::RemoveComparisonCity) {
             m_comparisonCities.removeCity(pending.identity);
+            m_comparisonGenerations.remove(pending.identity);
             reconcileComparisonDate();
         } else {
             m_comparisonCities.moveCity(pending.identity, pending.destinationRow);

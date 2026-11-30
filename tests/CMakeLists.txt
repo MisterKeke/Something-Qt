@@ -676,6 +676,7 @@ add_executable(SomethingQtAutomationUsageControllerIntegrationTests
     ../src/application/application_service_graph.cpp
     ../src/application/capability_registry.cpp
     ../src/application/operation_coordinator.cpp
+    ../src/controllers/application_controller.cpp
     ../src/controllers/automation_controller.cpp
     ../src/controllers/application_usage_controller.cpp
     ../src/controllers/background_controller.cpp

@@ -31,6 +31,8 @@ public:
 
     Q_INVOKABLE void requestShutdown();
     Q_INVOKABLE void requestFullWindow();
+    Q_INVOKABLE void acknowledgeShutdownWarning();
+    void beginSystemShutdown();
     void reportShutdownPreparationResult(bool success, const QString &diagnostic);
 
 signals:
@@ -38,12 +40,14 @@ signals:
     void capabilitiesChanged();
     void shutdownRequestedChanged(bool requested);
     void shutdownPreparationRequested();
+    void shutdownWarningRequested();
     void shutdownFinished();
     void fullWindowRequested();
 
 private:
     void onGraphShutdownComplete();
     void beginGraphShutdown();
+    void addShutdownError(const QString &message);
 
     something::application::ApplicationServiceGraph *m_graph{nullptr};
     QTimer m_shutdownPreparationTimer;
@@ -51,6 +55,8 @@ private:
     int m_shutdownPreparationsRemaining{0};
     bool m_shutdownPreparationFinished{false};
     bool m_shutdownRequested{false};
+    bool m_waitingForShutdownAcknowledgement{false};
+    bool m_systemShutdown{false};
 };
 
 } // namespace something::controllers

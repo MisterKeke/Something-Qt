@@ -152,6 +152,7 @@ Item {
             visible: root.searchTargetMessage.length > 0 || root.controller.errorMessage.length > 0
             text: root.searchTargetMessage.length > 0
                   ? root.searchTargetMessage : root.controller.errorMessage
+            textFormat: Text.PlainText
             color: ThemeModule.Theme.error
             wrapMode: Text.Wrap
             Accessible.role: Accessible.AlertMessage
@@ -160,6 +161,7 @@ Item {
             Layout.fillWidth: true
             visible: root.controller.notification.length > 0
             text: root.controller.notification
+            textFormat: Text.PlainText
             color: ThemeModule.Theme.success
             wrapMode: Text.Wrap
         }
@@ -256,6 +258,7 @@ Item {
                             Label {
                                 Layout.fillWidth: true
                                 text: model.name
+                                textFormat: Text.PlainText
                                 color: ThemeModule.Theme.textPrimary
                                 font.family: ThemeModule.Theme.fontFamily
                                 font.pixelSize: 17
@@ -265,6 +268,7 @@ Item {
                             Label {
                                 Layout.fillWidth: true
                                 text: model.description.length > 0 ? model.description : model.applicationSummary
+                                textFormat: Text.PlainText
                                 color: ThemeModule.Theme.textSecondary
                                 font.family: ThemeModule.Theme.fontFamily
                                 font.pixelSize: 12
@@ -279,6 +283,7 @@ Item {
                     Label {
                         Layout.fillWidth: true
                         text: qsTr("Launch order: %1").arg(model.applicationSummary || qsTr("No saved applications"))
+                        textFormat: Text.PlainText
                         color: ThemeModule.Theme.textSecondary
                         font.family: ThemeModule.Theme.fontFamily
                         font.pixelSize: 11
@@ -408,6 +413,7 @@ Item {
                     delegate: ThemeModule.AppCheckBox {
                         Layout.fillWidth: true
                         text: modelData.displayName
+                        textFormat: Text.PlainText
                         checked: root.selectedApplicationIds.indexOf(Number(modelData.id)) >= 0
                         Accessible.name: qsTr("Include %1 in setup").arg(modelData.displayName)
                         onToggled: root.toggleApplication(modelData.id, checked)
@@ -420,6 +426,7 @@ Item {
                             font.pixelSize: 13
                             wrapMode: Text.Wrap
                             elide: Text.ElideRight
+                            textFormat: Text.PlainText
                         }
                     }
                 }
@@ -452,6 +459,7 @@ Item {
                         Label {
                             Layout.fillWidth: true
                             text: parent.app ? parent.app.displayName : qsTr("Removed application")
+                            textFormat: Text.PlainText
                             color: ThemeModule.Theme.textSecondary
                             elide: Text.ElideRight
                         }

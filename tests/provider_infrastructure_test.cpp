@@ -6,11 +6,14 @@
 #include "providers/provider_response_cache.h"
 
 #include <QFile>
+#include <QCoreApplication>
+#include <QEvent>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QPointer>
 #include <QSignalSpy>
 #include <QTimer>
 #include <QtTest>
@@ -38,6 +41,7 @@ struct FixtureResponse final {
     QUrl redirect;
     int delayMs{0};
     QNetworkReply::NetworkError networkError{QNetworkReply::NoError};
+    bool emitDuplicateFinished{false};
 };
 
 class FixtureReply final : public QNetworkReply {
@@ -74,6 +78,11 @@ public:
         complete();
     }
 
+    void emitDuplicateFinished()
+    {
+        emit finished();
+    }
+
     qint64 bytesAvailable() const override
     {
         return m_response.body.size() - m_offset + QNetworkReply::bytesAvailable();
@@ -104,6 +113,7 @@ private:
         setFinished(true);
         emit readyRead();
         emit finished();
+        if (m_response.emitDuplicateFinished) emit finished();
     }
 
     FixtureResponse m_response;
@@ -121,6 +131,7 @@ public:
 
     QHash<QString, FixtureResponse> responses;
     QHash<QString, int> requestCounts;
+    QHash<QString, QPointer<FixtureReply>> replies;
     int activeRequests{0};
     int maximumActiveRequests{0};
 
@@ -135,9 +146,11 @@ protected:
         ++requestCounts[key];
         ++activeRequests;
         maximumActiveRequests = qMax(maximumActiveRequests, activeRequests);
-        return new FixtureReply(request,
-                                responses.value(key, FixtureResponse{503, {}, {}, 0}),
-                                [this] { --activeRequests; }, this);
+        auto *reply = new FixtureReply(request,
+                                       responses.value(key, FixtureResponse{503, {}, {}, 0}),
+                                       [this] { --activeRequests; }, this);
+        replies.insert(key, reply);
+        return reply;
     }
 };
 
@@ -545,6 +558,75 @@ private slots:
         QCOMPARE(errorAt(finished, 0).value<domain::AppError>().category(),
                  domain::ErrorCategory::Cancelled);
         QCOMPARE(manager->activeRequests, 0);
+        worker.shutdown();
+    }
+
+    void shutdownDrainsAnActiveReplyWithSynchronousAbort()
+    {
+        auto *manager = static_cast<FixtureManager *>(nullptr);
+        const QUrl url(QStringLiteral("https://www.youtube.com/feeds/videos.xml?shutdown=active"));
+        providers::NetworkWorker worker(nullptr, [&manager](QObject *parent) {
+            manager = new FixtureManager(parent);
+            return manager;
+        });
+        worker.initialize();
+        manager->responses.insert(url.toString(QUrl::FullyEncoded),
+                                  FixtureResponse{200, QByteArrayLiteral("late"), {}, 100});
+        QPointer<FixtureManager> managerGuard(manager);
+        QSignalSpy finished(&worker, &providers::NetworkWorker::requestFinished);
+        QSignalSpy drained(&worker, &providers::NetworkWorker::drained);
+        application::OperationCoordinator operations;
+        const auto operation = operations.begin(QStringLiteral("shutdown active reply"));
+        worker.get(operation, {providers::ProviderId::YouTubeFeed, url, false, 0});
+        QPointer<FixtureReply> reply = manager->replies.value(url.toString(QUrl::FullyEncoded));
+        QVERIFY(reply);
+
+        worker.shutdown();
+        QCOMPARE(finished.size(), 1);
+        QCOMPARE(finished.at(0).at(0).toULongLong(), operation.id.value);
+        QCOMPARE(errorAt(finished, 0).value<domain::AppError>().category(),
+                 domain::ErrorCategory::Cancelled);
+        QCOMPARE(manager->activeRequests, 0);
+        QVERIFY(managerGuard); // Synchronous abort finished, but its manager outlives the slot stack.
+        QCOMPARE(drained.size(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(drained.size(), 1, 1000);
+        QVERIFY(managerGuard.isNull());
+
+        worker.shutdown();
+        QCOMPARE(finished.size(), 1);
+        QCOMPARE(drained.size(), 1);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QVERIFY(reply.isNull());
+    }
+
+    void staleRedirectReplyCannotFinishItsReplacement()
+    {
+        auto *manager = static_cast<FixtureManager *>(nullptr);
+        const QUrl redirectUrl(QStringLiteral("https://www.youtube.com/feeds/videos.xml?stale=1"));
+        const QUrl targetUrl(QStringLiteral("https://www.youtube.com/feeds/videos.xml?stale-target=1"));
+        const QByteArray body = fixture(QStringLiteral("youtube-feed-empty.xml"));
+        providers::NetworkWorker worker(nullptr, [&manager](QObject *parent) {
+            manager = new FixtureManager(parent);
+            return manager;
+        });
+        worker.initialize();
+        manager->responses.insert(redirectUrl.toString(QUrl::FullyEncoded),
+            FixtureResponse{302, {}, targetUrl, 0, QNetworkReply::NoError, true});
+        manager->responses.insert(targetUrl.toString(QUrl::FullyEncoded),
+                                  FixtureResponse{200, body, {}, 50});
+        QSignalSpy finished(&worker, &providers::NetworkWorker::requestFinished);
+        application::OperationCoordinator operations;
+        const auto operation = operations.begin(QStringLiteral("redirect replacement identity"));
+        worker.get(operation, {providers::ProviderId::YouTubeFeed, redirectUrl, false, 0});
+
+        QTRY_COMPARE_WITH_TIMEOUT(manager->requestCounts.value(targetUrl.toString(QUrl::FullyEncoded)),
+                                  1, 1000);
+        QVERIFY(manager->replies.value(targetUrl.toString(QUrl::FullyEncoded)));
+        QVERIFY(!manager->replies.value(targetUrl.toString(QUrl::FullyEncoded))->isFinished());
+        QCOMPARE(finished.size(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 1000);
+        QCOMPARE(errorAt(finished, 0).value<domain::AppError>().category(), domain::ErrorCategory::None);
+        QCOMPARE(finished.at(0).at(1).toByteArray(), body);
         worker.shutdown();
     }
 

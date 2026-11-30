@@ -8,10 +8,13 @@
 #include "services/bounded_worker_pool.h"
 
 #include <QSignalSpy>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QSemaphore>
 #include <QSqlQuery>
 #include <QThread>
 #include <QTemporaryDir>
+#include <QWaitCondition>
 #include <QtTest>
 
 #include <atomic>
@@ -82,6 +85,7 @@ private slots:
     void asyncOperationHasOneCompletionOwner();
     void storageCommandsReturnDetachedValuesAndJoinShutdownDrain();
     void graphDrainsOperationsBeforeClosingStorage();
+    void shutdownWaitsForBlockingStorageAndKeepsProfileLock();
     void profileMaintenanceDrainsAndRejectsFeatureAdmission();
     void boundedWorkerPoolRejectsExcessQueuedJobs();
     void shutdownCancelsInFlightSchedulingCalculation();
@@ -396,6 +400,54 @@ void LifecycleErrorTest::graphDrainsOperationsBeforeClosingStorage()
     QVERIFY(releaseIndex > closeIndex);
     QVERIFY(completeIndex > releaseIndex);
     QCOMPARE(graph.lifecycle().state(), application::ApplicationLifecycle::State::Stopped);
+}
+
+void LifecycleErrorTest::shutdownWaitsForBlockingStorageAndKeepsProfileLock()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    application::ApplicationServiceGraph graph(QStringLiteral("blocked-storage-shutdown"),
+                                                directory.path());
+    graph.start();
+    QTRY_COMPARE_WITH_TIMEOUT(graph.lifecycle().state(),
+                              application::ApplicationLifecycle::State::Running, 5000);
+
+    QMutex mutex;
+    QWaitCondition condition;
+    bool entered = false;
+    bool release = false;
+    const auto operation = graph.beginOperation(QStringLiteral("blocked storage fixture"));
+    QVERIFY(operation.isValid());
+    QVERIFY(graph.submitStorage(operation,
+        [&mutex, &condition, &entered, &release](storage::StorageRepositories &,
+                                                const std::function<bool()> &) {
+            QMutexLocker lock(&mutex);
+            entered = true;
+            condition.wakeAll();
+            while (!release) condition.wait(&mutex);
+            return storage::StorageReply{};
+        }));
+    {
+        QMutexLocker lock(&mutex);
+        if (!entered) QVERIFY(condition.wait(&mutex, 5000));
+        QVERIFY(entered);
+    }
+
+    graph.shutdown();
+    QCOMPARE(graph.shutdownPhase(), QStringLiteral("drain-internal-work"));
+    QVERIFY(!graph.isShutdownComplete());
+    platform::ProfileInstanceLock secondOwner(graph.profileDirectory());
+    domain::AppError lockError;
+    QVERIFY(!secondOwner.acquire(&lockError));
+
+    {
+        QMutexLocker lock(&mutex);
+        release = true;
+        condition.wakeAll();
+    }
+    QTRY_VERIFY_WITH_TIMEOUT(graph.isShutdownComplete(), 5000);
+    QVERIFY(secondOwner.acquire(&lockError));
+    secondOwner.release();
 }
 
 void LifecycleErrorTest::profileMaintenanceDrainsAndRejectsFeatureAdmission()

@@ -15,6 +15,7 @@
 #include <QSet>
 #include <QThread>
 #include <QString>
+#include <QTimer>
 #include <QVariantMap>
 
 namespace something::application {
@@ -115,6 +116,7 @@ private:
     QSet<quint64> m_storageOperationIds;
 
     QString m_shutdownPhase{QStringLiteral("idle")};
+    QTimer m_shutdownDiagnosticTimer;
     bool m_profileLockHeld{false};
     bool m_storageThreadStarted{false};
     bool m_storageOpenCompleted{false};
@@ -130,6 +132,7 @@ private:
     bool m_profileMaintenance{false};
     QElapsedTimer m_startupTimer;
     QElapsedTimer m_shutdownTimer;
+    QElapsedTimer m_shutdownPhaseTimer;
 };
 
 } // namespace something::application

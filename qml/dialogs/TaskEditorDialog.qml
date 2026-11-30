@@ -621,12 +621,14 @@ Dialog {
                                         Label {
                                             Layout.fillWidth: true
                                             text: displayName
+                                            textFormat: Text.PlainText
                                             color: ThemeModule.Theme.textPrimary
                                             elide: Text.ElideRight
                                         }
                                         Label {
                                             Layout.fillWidth: true
                                             text: String(executablePath).split(/[\\/]/).pop()
+                                            textFormat: Text.PlainText
                                             color: ThemeModule.Theme.textSecondary
                                             font.pixelSize: 10
                                             elide: Text.ElideMiddle

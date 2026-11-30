@@ -1,5 +1,7 @@
 #include "wallpaper_image_provider.h"
 
+#include "../services/managed_asset_path.h"
+
 #include <QDir>
 #include <QImage>
 #include <QFileInfo>
@@ -15,7 +17,8 @@ namespace something::providers {
 WallpaperImageProvider::WallpaperImageProvider(QString profileDirectory)
     : QQuickImageProvider(QQuickImageProvider::Image,
                           QQuickImageProvider::ForceAsynchronousImageLoading)
-    , m_directory(QDir(std::move(profileDirectory)).filePath(QStringLiteral("assets/wallpapers")))
+    , m_profileDirectory(std::move(profileDirectory))
+    , m_directory(QDir(m_profileDirectory).filePath(QStringLiteral("assets/wallpapers")))
     , m_cache(32 * 1024) // QCache cost units are KiB; cap decoded wallpapers near 32 MiB.
 {
 }
@@ -45,7 +48,7 @@ QImage WallpaperImageProvider::requestImage(const QString &id, QSize *size,
                                      QStringLiteral("webp")}) {
         const QString candidate = QDir(m_directory).filePath(id + QLatin1Char('.') + extension);
         const QFileInfo info(candidate);
-        if (info.isFile() && !info.isSymLink()) {
+        if (info.isFile() && managedassets::managedAssetPath(m_profileDirectory, candidate)) {
             path = candidate;
             break;
         }

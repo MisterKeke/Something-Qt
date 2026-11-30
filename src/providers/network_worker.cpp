@@ -1,6 +1,7 @@
 #include "network_worker.h"
 
 #include <QLoggingCategory>
+#include <QMetaObject>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -278,41 +279,48 @@ void NetworkWorker::startRequest(const QString &key)
     QNetworkReply *reply = m_manager->get(makeNetworkRequest(it->request));
     it->reply = reply;
     reply->setReadBufferSize(it->policy.maximumResponseBytes + 1);
-    connect(reply, &QNetworkReply::readyRead, this, [this, key] { readAvailable(key); });
-    connect(reply, &QNetworkReply::finished, this, [this, key] { onReplyFinished(key); });
+    const QPointer<QNetworkReply> replyGuard(reply);
+    connect(reply, &QNetworkReply::readyRead, this,
+            [this, key, replyGuard] {
+                if (replyGuard) readAvailable(key, replyGuard);
+            });
+    connect(reply, &QNetworkReply::finished, this,
+            [this, key, replyGuard] {
+                if (replyGuard) onReplyFinished(key, replyGuard);
+            });
 }
 
-void NetworkWorker::readAvailable(const QString &key)
+void NetworkWorker::readAvailable(const QString &key, QNetworkReply *reply)
 {
     auto it = m_groups.find(key);
-    if (it == m_groups.end() || !it->reply || it->terminalError.isError()) {
+    if (it == m_groups.end() || !reply || it->reply.data() != reply
+        || it->terminalError.isError()) {
         return;
     }
     bool contentLengthOk = false;
-    const qint64 contentLength = it->reply->header(QNetworkRequest::ContentLengthHeader)
+    const qint64 contentLength = reply->header(QNetworkRequest::ContentLengthHeader)
                                      .toLongLong(&contentLengthOk);
     if (contentLengthOk && contentLength > it->policy.maximumResponseBytes) {
         it->terminalError = error(something::domain::ErrorCategory::ResponseTooLarge);
-        it->reply->abort();
+        reply->abort();
         return;
     }
-    const QByteArray chunk = it->reply->readAll();
+    const QByteArray chunk = reply->readAll();
     if (chunk.size() > it->policy.maximumResponseBytes - it->body.size()) {
         it->terminalError = error(something::domain::ErrorCategory::ResponseTooLarge);
-        it->reply->abort();
+        reply->abort();
         return;
     }
     it->body.append(chunk);
 }
 
-void NetworkWorker::onReplyFinished(const QString &key)
+void NetworkWorker::onReplyFinished(const QString &key, QNetworkReply *reply)
 {
     auto it = m_groups.find(key);
-    if (it == m_groups.end() || !it->reply) {
+    if (it == m_groups.end() || !reply || it->reply.data() != reply) {
         return;
     }
 
-    QNetworkReply *reply = it->reply.data();
     bool legitimateMissingRate = false;
     if (it->terminalError.category() == something::domain::ErrorCategory::None) {
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -359,7 +367,9 @@ void NetworkWorker::onReplyFinished(const QString &key)
     }
 
     if (it->terminalError.category() == something::domain::ErrorCategory::None) {
-        readAvailable(key);
+        readAvailable(key, reply);
+        it = m_groups.find(key);
+        if (it == m_groups.end() || it->reply.data() != reply) return;
         if (legitimateMissingRate
             && it->terminalError.category() == something::domain::ErrorCategory::None) {
             it->body.clear();
@@ -442,13 +452,21 @@ void NetworkWorker::removeQueuedKey(const QString &key)
 
 void NetworkWorker::finishShutdownIfDrained()
 {
-    if (!m_shuttingDown || !m_groups.isEmpty() || m_drainEmitted) {
+    if (!m_shuttingDown || !m_groups.isEmpty() || m_drainCheckScheduled || m_drainEmitted) {
         return;
     }
-    m_drainEmitted = true;
-    delete m_manager;
-    m_manager = nullptr;
-    emit drained();
+    // Abort can emit finished synchronously. Queue manager destruction until
+    // that reply signal stack has unwound, then report drain only after the
+    // manager and any remaining child replies have been destroyed.
+    m_drainCheckScheduled = true;
+    QMetaObject::invokeMethod(this, [this] {
+        m_drainCheckScheduled = false;
+        if (!m_shuttingDown || !m_groups.isEmpty() || m_drainEmitted) return;
+        delete m_manager;
+        m_manager = nullptr;
+        m_drainEmitted = true;
+        emit drained();
+    }, Qt::QueuedConnection);
 }
 
 } // namespace something::providers

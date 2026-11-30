@@ -30,6 +30,13 @@ ApplicationServiceGraph::ApplicationServiceGraph(QString profileId,
     qRegisterMetaType<something::domain::AppError>();
     m_storageThread.setObjectName(QStringLiteral("SomethingStorage"));
     m_networkThread.setObjectName(QStringLiteral("SomethingNetwork"));
+    m_shutdownDiagnosticTimer.setInterval(10000);
+    connect(&m_shutdownDiagnosticTimer, &QTimer::timeout, this, [this] {
+        if (!m_shutdownStarted || m_shutdownComplete) return;
+        qWarning().noquote() << "Shutdown is still waiting in phase:" << m_shutdownPhase
+            << "phase_elapsed_ms=" << m_shutdownPhaseTimer.elapsed()
+            << "total_elapsed_ms=" << m_shutdownTimer.elapsed();
+    });
 
     connect(&m_operations, &OperationCoordinator::activeCountChanged,
             this, &ApplicationServiceGraph::maybeAdvanceShutdown);
@@ -438,6 +445,8 @@ void ApplicationServiceGraph::shutdown()
     }
     m_shutdownStarted = true;
     m_shutdownTimer.start();
+    m_shutdownPhaseTimer.start();
+    m_shutdownDiagnosticTimer.start();
 
     setShutdownPhase(QStringLiteral("reject-new-operations"));
     m_lifecycle.beginShutdown();
@@ -651,6 +660,7 @@ void ApplicationServiceGraph::maybeAdvanceShutdown()
 
     m_lifecycle.markStopped();
     m_shutdownComplete = true;
+    m_shutdownDiagnosticTimer.stop();
     setShutdownPhase(QStringLiteral("complete"));
     qCInfo(lcPerformance) << "shutdown_complete elapsed_ms=" << m_shutdownTimer.elapsed();
     emit shutdownComplete();
@@ -662,6 +672,7 @@ void ApplicationServiceGraph::setShutdownPhase(QString phase)
         return;
     }
     m_shutdownPhase = std::move(phase);
+    m_shutdownPhaseTimer.restart();
     emit shutdownPhaseChanged(m_shutdownPhase);
 }
 

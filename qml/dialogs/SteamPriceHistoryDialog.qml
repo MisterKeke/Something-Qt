@@ -312,6 +312,7 @@ Dialog {
                     Layout.fillWidth: true
                     visible: root.historyController && root.historyController.historyError.length > 0
                     text: root.historyController ? root.historyController.historyError : ""
+                    textFormat: Text.PlainText
                     color: ThemeModule.Theme.error
                     wrapMode: Text.Wrap
                     Accessible.role: Accessible.AlertMessage
@@ -363,6 +364,7 @@ Dialog {
                             Label {
                                 width: parent.width
                                 text: modelData.label
+                                textFormat: Text.PlainText
                                 color: ThemeModule.Theme.textSecondary
                                 font.family: ThemeModule.Theme.fontFamily
                                 font.pixelSize: 11
@@ -371,6 +373,7 @@ Dialog {
                             Label {
                                 width: parent.width
                                 text: modelData.value
+                                textFormat: Text.PlainText
                                 color: ThemeModule.Theme.textPrimary
                                 font.family: ThemeModule.Theme.fontFamily
                                 font.pixelSize: 13

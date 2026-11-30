@@ -1,7 +1,9 @@
 #pragma once
 
 #include <atomic>
+#include <algorithm>
 #include <memory>
+#include <vector>
 
 namespace something::application {
 
@@ -11,17 +13,32 @@ public:
 
     bool isCancellationRequested() const noexcept
     {
-        return m_state && m_state->load(std::memory_order_acquire);
+        for (const auto &state : m_states) {
+            if (state && state->load(std::memory_order_acquire)) return true;
+        }
+        return false;
+    }
+
+    CancellationToken combinedWith(const CancellationToken &other) const
+    {
+        CancellationToken combined = *this;
+        combined.m_states.reserve(combined.m_states.size() + other.m_states.size());
+        for (const auto &state : other.m_states) {
+            if (state && std::find(combined.m_states.cbegin(), combined.m_states.cend(), state)
+                             == combined.m_states.cend())
+                combined.m_states.push_back(state);
+        }
+        return combined;
     }
 
 private:
     friend class CancellationSource;
     explicit CancellationToken(std::shared_ptr<std::atomic_bool> state)
-        : m_state(std::move(state))
+        : m_states{std::move(state)}
     {
     }
 
-    std::shared_ptr<std::atomic_bool> m_state;
+    std::vector<std::shared_ptr<std::atomic_bool>> m_states;
 };
 
 class CancellationSource final {

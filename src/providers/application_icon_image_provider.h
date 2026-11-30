@@ -13,6 +13,7 @@ public:
     void invalidate(const QString &filename);
 
 private:
+    QString m_profileDirectory;
     QString m_directory;
     QCache<QString, QImage> m_cache;
     QMutex m_mutex;

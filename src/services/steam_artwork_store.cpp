@@ -1,4 +1,5 @@
 #include "steam_artwork_store.h"
+#include "managed_asset_path.h"
 
 #include <QBuffer>
 #include <QCryptographicHash>
@@ -19,26 +20,8 @@ QString artworkDirectory(const QString &profileDirectory)
 
 bool ensureArtworkDirectory(const QString &profileDirectory, QString *path)
 {
-    if (profileDirectory.isEmpty() || !path) return false;
-    const QFileInfo profile(profileDirectory);
-    if (!profile.isDir() || profile.isSymLink()) return false;
-    const QString canonicalProfile = profile.canonicalFilePath();
-    if (canonicalProfile.isEmpty()) return false;
-    const QString assetsPath = QDir(canonicalProfile).filePath(QStringLiteral("assets"));
-    const QFileInfo existingAssets(assetsPath);
-    if (existingAssets.isSymLink() || (existingAssets.exists() && !existingAssets.isDir()))
-        return false;
-    const QString expected = QDir::cleanPath(QDir(canonicalProfile).filePath(
-        QStringLiteral("assets/steam-game-artwork")));
-    if (!QDir(canonicalProfile).mkpath(QStringLiteral("assets/steam-game-artwork")))
-        return false;
-    const QFileInfo assets(QDir(canonicalProfile).filePath(QStringLiteral("assets")));
-    const QFileInfo directory(expected);
-    if (!assets.isDir() || assets.isSymLink() || !directory.isDir()
-        || directory.isSymLink() || directory.canonicalFilePath() != expected)
-        return false;
-    *path = expected;
-    return true;
+    return path && managedassets::ensureManagedAssetDirectory(
+        profileDirectory, QStringLiteral("assets/steam-game-artwork"), path);
 }
 
 QString mimeForExtension(const QString &extension)
@@ -128,6 +111,11 @@ bool sameBytesAsName(const QString &path, const QString &filename)
     return QString::fromLatin1(digest) == expected;
 }
 
+bool managedRegularFile(const QString &profileDirectory, const QString &path)
+{
+    return managedassets::managedAssetPath(profileDirectory, path) && safeRegularFile(path);
+}
+
 } // namespace
 
 domain::AppError SteamArtworkStore::stageResponse(
@@ -151,6 +139,8 @@ domain::AppError SteamArtworkStore::stageResponse(
     if (!ensureArtworkDirectory(profileDirectory, &directoryPath))
         return domain::AppError(domain::ErrorCategory::Storage);
     const QString destination = QDir(directoryPath).filePath(filename);
+    if (!managedassets::managedAssetPath(profileDirectory, destination))
+        return domain::AppError(domain::ErrorCategory::Storage);
     const QFileInfo destinationInfo(destination);
     if (destinationInfo.exists()) {
         if (!sameBytesAsName(destination, filename))
@@ -165,6 +155,8 @@ domain::AppError SteamArtworkStore::stageResponse(
     const QString stagingFilename = QStringLiteral(".steam-artwork-%1.tmp")
         .arg(QUuid::createUuid().toString(QUuid::Id128).toLower());
     const QString stagingPath = QDir(directoryPath).filePath(stagingFilename);
+    if (!managedassets::managedAssetPath(profileDirectory, stagingPath))
+        return domain::AppError(domain::ErrorCategory::Storage);
     QFile staged(stagingPath);
     if (!staged.open(QIODevice::WriteOnly | QIODevice::NewOnly))
         return domain::AppError(domain::ErrorCategory::Storage);
@@ -172,10 +164,13 @@ domain::AppError SteamArtworkStore::stageResponse(
     const bool wrote = staged.write(body) == body.size() && staged.flush();
     staged.close();
     if (!wrote || cancellation.isCancellationRequested()) {
-        QFile::remove(stagingPath);
+        if (managedassets::managedAssetPath(profileDirectory, stagingPath))
+            QFile::remove(stagingPath);
         return cancellation.isCancellationRequested() ? domain::AppError::cancelled()
             : domain::AppError(domain::ErrorCategory::Storage);
     }
+    if (!managedassets::managedAssetPath(profileDirectory, stagingPath))
+        return domain::AppError(domain::ErrorCategory::Storage);
     result->asset = {filename, mimeForExtension(extension), body.size()};
     result->stagingFilename = stagingFilename;
     result->stagedNewFile = true;
@@ -192,20 +187,25 @@ bool SteamArtworkStore::install(const QString &profileDirectory,
     if (!ensureArtworkDirectory(profileDirectory, &directoryPath)) return false;
     if (!artwork.stagedNewFile) {
         const QString existing = finalPath(profileDirectory, artwork.asset.filename);
-        return sameBytesAsName(existing, artwork.asset.filename);
+        return managedassets::managedAssetPath(profileDirectory, existing)
+            && sameBytesAsName(existing, artwork.asset.filename);
     }
     if (!validStagingFilename(artwork.stagingFilename)) return false;
     const QString source = QDir(directoryPath).filePath(artwork.stagingFilename);
     const QString destination = finalPath(profileDirectory, artwork.asset.filename);
-    if (!safeRegularFile(source)) return false;
+    if (!managedRegularFile(profileDirectory, source)
+        || !managedassets::managedAssetPath(profileDirectory, destination)) return false;
     if (QFileInfo::exists(destination))
     {
-        const bool validExisting = sameBytesAsName(destination, artwork.asset.filename);
-        if (validExisting) QFile::remove(source);
+        const bool validExisting = managedRegularFile(profileDirectory, destination)
+            && sameBytesAsName(destination, artwork.asset.filename);
+        if (validExisting && managedRegularFile(profileDirectory, source)) QFile::remove(source);
         return validExisting;
     }
     if (!QFile::rename(source, destination)) {
-        if (sameBytesAsName(destination, artwork.asset.filename)) {
+        if (managedRegularFile(profileDirectory, destination)
+            && sameBytesAsName(destination, artwork.asset.filename)
+            && managedRegularFile(profileDirectory, source)) {
             QFile::remove(source);
             return true;
         }
@@ -221,7 +221,8 @@ void SteamArtworkStore::discard(const QString &profileDirectory,
     if (!validStagingFilename(artwork.stagingFilename)) return;
     QString directoryPath;
     if (!ensureArtworkDirectory(profileDirectory, &directoryPath)) return;
-    QFile::remove(QDir(directoryPath).filePath(artwork.stagingFilename));
+    const QString path = QDir(directoryPath).filePath(artwork.stagingFilename);
+    if (managedassets::managedAssetPath(profileDirectory, path)) QFile::remove(path);
 }
 
 QString SteamArtworkStore::imageSource(const QString &profileDirectory,
@@ -230,7 +231,7 @@ QString SteamArtworkStore::imageSource(const QString &profileDirectory,
     QString directoryPath;
     if (!ensureArtworkDirectory(profileDirectory, &directoryPath)) return {};
     const QString path = finalPath(profileDirectory, filename);
-    if (path.isEmpty() || !safeRegularFile(path)) return {};
+    if (path.isEmpty() || !managedRegularFile(profileDirectory, path)) return {};
     return QStringLiteral("image://steam-artwork/") + filename;
 }
 
@@ -243,27 +244,32 @@ bool SteamArtworkStore::stageDeletion(const QString &profileDirectory,
     QString directoryPath;
     if (!ensureArtworkDirectory(profileDirectory, &directoryPath)) return false;
     const QString original = finalPath(profileDirectory, filename);
-    if (original.isEmpty()) return false;
+    if (original.isEmpty() || !managedassets::managedAssetPath(profileDirectory, original)) return false;
     if (originalPath) *originalPath = original;
     if (!QFileInfo::exists(original)) return true;
     if (!safeRegularFile(original)) return false;
     const QString stagedName = QStringLiteral(".steam-artwork-%1.deleting")
         .arg(QUuid::createUuid().toString(QUuid::Id128).toLower());
     const QString staged = QDir(directoryPath).filePath(stagedName);
+    if (!managedassets::managedAssetPath(profileDirectory, staged)) return false;
     if (!QFile::rename(original, staged)) return false;
     *stagedPath = staged;
     return true;
 }
 
-void SteamArtworkStore::restoreDeletion(const QString &originalPath, const QString &stagedPath)
+void SteamArtworkStore::restoreDeletion(const QString &profileDirectory,
+                                        const QString &originalPath, const QString &stagedPath)
 {
-    if (originalPath.isEmpty() || stagedPath.isEmpty() || !safeRegularFile(stagedPath)) return;
+    if (originalPath.isEmpty() || stagedPath.isEmpty()
+        || !managedRegularFile(profileDirectory, stagedPath)
+        || !managedassets::managedAssetPath(profileDirectory, originalPath)) return;
     if (!QFileInfo::exists(originalPath)) QFile::rename(stagedPath, originalPath);
 }
 
-void SteamArtworkStore::finishDeletion(const QString &stagedPath)
+void SteamArtworkStore::finishDeletion(const QString &profileDirectory, const QString &stagedPath)
 {
-    if (!stagedPath.isEmpty() && safeRegularFile(stagedPath)) QFile::remove(stagedPath);
+    if (!stagedPath.isEmpty() && managedRegularFile(profileDirectory, stagedPath))
+        QFile::remove(stagedPath);
 }
 
 void SteamArtworkStore::removeAbandonedStagingFiles(const QString &profileDirectory)
@@ -271,13 +277,15 @@ void SteamArtworkStore::removeAbandonedStagingFiles(const QString &profileDirect
     QString directoryPath;
     if (!ensureArtworkDirectory(profileDirectory, &directoryPath)) return;
     const QDir directory(directoryPath);
-    if (!directory.exists()) return;
+    if (!directory.exists() || !managedassets::managedAssetPath(
+            profileDirectory, directory.absolutePath())) return;
     static const QRegularExpression temporaryPattern(
         QStringLiteral("^\\.steam-artwork-[a-f0-9]{32}\\.(tmp|deleting)$"));
     const QFileInfoList files = directory.entryInfoList(
         {QStringLiteral(".steam-artwork-*")}, QDir::Files | QDir::Hidden | QDir::NoSymLinks);
     for (const QFileInfo &file : files)
-        if (temporaryPattern.match(file.fileName()).hasMatch() && safeRegularFile(file.absoluteFilePath()))
+        if (temporaryPattern.match(file.fileName()).hasMatch()
+            && managedRegularFile(profileDirectory, file.absoluteFilePath()))
             QFile::remove(file.absoluteFilePath());
 }
 
@@ -289,7 +297,7 @@ void SteamArtworkStore::removeInstalledIfNew(const QString &profileDirectory,
     QString directoryPath;
     if (!ensureArtworkDirectory(profileDirectory, &directoryPath)) return;
     const QString path = finalPath(profileDirectory, artwork.asset.filename);
-    if (!path.isEmpty() && safeRegularFile(path)) QFile::remove(path);
+    if (!path.isEmpty() && managedRegularFile(profileDirectory, path)) QFile::remove(path);
 }
 
 } // namespace something::services

@@ -254,6 +254,7 @@ ColumnLayout {
                 visible: setupsController.setups.count > 0
                          && setupsController.errorMessage.length > 0
                 text: setupsController.errorMessage
+                textFormat: Text.PlainText
                 color: ThemeModule.Theme.error
                 wrapMode: Text.Wrap
                 Accessible.role: Accessible.AlertMessage
@@ -271,6 +272,7 @@ ColumnLayout {
                     Label {
                         Layout.fillWidth: true
                         text: model.name + " · " + model.applicationSummary
+                        textFormat: Text.PlainText
                         color: ThemeModule.Theme.textSecondary
                         font.family: ThemeModule.Theme.fontFamily
                         font.pixelSize: 12

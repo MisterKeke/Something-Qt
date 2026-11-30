@@ -342,6 +342,7 @@ Item {
                                     Label {
                                         Layout.fillWidth: true
                                         text: modelData.name
+                                        textFormat: Text.PlainText
                                         color: ThemeModule.Theme.textPrimary
                                         font.family: ThemeModule.Theme.fontFamily
                                         font.pixelSize: 14
@@ -353,6 +354,7 @@ Item {
                                         text: [modelData.administrativeArea, modelData.country]
                                             .filter(function(part) { return String(part).length > 0 })
                                             .join(", ")
+                                        textFormat: Text.PlainText
                                         color: ThemeModule.Theme.textSecondary
                                         font.family: ThemeModule.Theme.fontFamily
                                         font.pixelSize: 11
@@ -827,6 +829,7 @@ Item {
                                         text: error.length > 0 ? error
                                               : hasForecast ? qsTr("Refreshing · showing saved forecast")
                                               : qsTr("Loading forecast…")
+                                        textFormat: Text.PlainText
                                         color: error.length > 0 ? ThemeModule.Theme.warning
                                               : ThemeModule.Theme.textSecondary
                                         font.family: ThemeModule.Theme.fontFamily
@@ -978,6 +981,7 @@ Item {
                                                 Label {
                                                     Layout.fillWidth: true
                                                     text: modelData.name
+                                                    textFormat: Text.PlainText
                                                     color: ThemeModule.Theme.textPrimary
                                                     font.family: ThemeModule.Theme.fontFamily
                                                     font.pixelSize: 11
@@ -1044,6 +1048,7 @@ Item {
                                                     anchors.fill: parent
                                                     anchors.margins: 8
                                                     text: modelData.text
+                                                    textFormat: Text.PlainText
                                                     color: modelData.text === "—"
                                                           ? ThemeModule.Theme.textDisabled
                                                           : ThemeModule.Theme.textPrimary

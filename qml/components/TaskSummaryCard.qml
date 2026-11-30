@@ -73,6 +73,7 @@ Rectangle {
                 Label {
                     Layout.fillWidth: true
                     text: root.title
+                    textFormat: Text.PlainText
                     color: root.completed ? ThemeModule.Theme.textSecondary : ThemeModule.Theme.textPrimary
                     font.family: ThemeModule.Theme.fontFamily
                     font.pixelSize: 14
@@ -90,6 +91,7 @@ Rectangle {
                     visible: root.description.length > 0
                     Layout.fillWidth: true
                     text: root.description
+                    textFormat: Text.PlainText
                     color: ThemeModule.Theme.textSecondary
                     font.family: ThemeModule.Theme.fontFamily
                     font.pixelSize: 11
@@ -184,6 +186,7 @@ Rectangle {
                 delegate: Label {
                     required property string modelData
                     text: modelData
+                    textFormat: Text.PlainText
                     color: ThemeModule.Theme.textSecondary
                     font.family: ThemeModule.Theme.fontFamily
                     font.pixelSize: ThemeModule.Theme.metadataFontSize
@@ -213,6 +216,7 @@ Rectangle {
                     checked: Boolean(modelData.completed)
                     enabled: taskController.ready && !taskController.mutationBusy
                     text: String(modelData.title || "")
+                    textFormat: Text.PlainText
                     Accessible.name: qsTr("Subtask: %1").arg(text)
                     font.family: ThemeModule.Theme.fontFamily
                     font.pixelSize: 11

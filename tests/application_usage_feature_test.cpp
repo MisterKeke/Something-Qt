@@ -21,6 +21,8 @@ private slots:
     void eightMinutesOfBackgroundUsageAppearInOverview();
     void overviewTotalsIncludeApplicationsBeyondVisiblePage();
     void exclusionsConfigurationRecoveryAndHistoryDeletion();
+    void staleCheckpointCannotReopenOrRegressClosedSession();
+    void failedPreferenceWriteLeavesDurableValueAndDataUntouched();
 };
 
 void ApplicationUsageFeatureTest::migrationCreatesUsageSchemaWithoutReplacingExistingData()
@@ -274,6 +276,147 @@ void ApplicationUsageFeatureTest::exclusionsConfigurationRecoveryAndHistoryDelet
         "SELECT COUNT(*) FROM usage_tracked_applications WHERE application_id='path:c:/apps/browser.exe'")));
     QVERIFY(recovered.next());
     QCOMPARE(recovered.value(0).toInt(), 0);
+
+    database.close();
+    database = QSqlDatabase();
+    QSqlDatabase::removeDatabase(connection);
+}
+
+void ApplicationUsageFeatureTest::staleCheckpointCannotReopenOrRegressClosedSession()
+{
+    const QString connection = QStringLiteral("usage-stale-session-%1")
+        .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+    QSqlDatabase database = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
+    database.setDatabaseName(QStringLiteral(":memory:"));
+    QVERIFY(database.open());
+    QVERIFY(storage::SchemaMigrator::apply(database));
+    storage::StorageRepositories repositories(database);
+
+    const QString appId = QStringLiteral("path:c:/apps/session.exe");
+    const QString sessionId = QStringLiteral("session-stale-retry");
+    QSqlQuery fixture(database);
+    QVERIFY(fixture.exec(QStringLiteral(
+        "CREATE TRIGGER reject_active_checkpoint BEFORE INSERT ON usage_sessions "
+        "WHEN NEW.ended_utc IS NULL BEGIN SELECT RAISE(ABORT,'fixture'); END")));
+    storage::ApplicationUsageCheckpoint active;
+    active.applications.push_back({appId, QStringLiteral("C:/Apps/session.exe"),
+        QStringLiteral("session.exe"), QStringLiteral("Session"),
+        QStringLiteral("2026-11-01T08:00:00.000Z"), QStringLiteral("2026-11-01T08:00:15.000Z")});
+    active.sessions.push_back({sessionId, appId, QStringLiteral("2026-11-01T08:00:00.000Z"), {},
+        QStringLiteral("2026-11-01T08:00:15.000Z"), {}, 15000, true});
+    active.segments.push_back({QStringLiteral("segment-before-close"), sessionId, appId,
+        QStringLiteral("ForegroundWindowed"), QStringLiteral("2026-11-01T08:00:00.000Z"),
+        QStringLiteral("2026-11-01T08:00:15.000Z"), QStringLiteral("2026-11-01"), 8, 15000});
+    QVERIFY(!repositories.applicationUsage.recordCheckpoint(active, 365));
+
+    storage::ApplicationUsageCheckpoint closed;
+    closed.applications = active.applications;
+    closed.sessions.push_back({sessionId, appId, QStringLiteral("2026-11-01T08:00:00.000Z"),
+        QStringLiteral("2026-11-01T08:00:30.000Z"), QStringLiteral("2026-11-01T08:00:30.000Z"),
+        QStringLiteral("paused"), 30000, false});
+    closed.segments.push_back({QStringLiteral("segment-after-close"), sessionId, appId,
+        QStringLiteral("ForegroundWindowed"), QStringLiteral("2026-11-01T08:00:15.000Z"),
+        QStringLiteral("2026-11-01T08:00:30.000Z"), QStringLiteral("2026-11-01"), 8, 15000});
+    QVERIFY(repositories.applicationUsage.recordCheckpoint(closed, 365));
+    QVERIFY(fixture.exec(QStringLiteral("DROP TRIGGER reject_active_checkpoint")));
+
+    // A failed in-flight active checkpoint can be restored after the close.
+    // Replaying that older snapshot must not reopen or shorten the session.
+    QVERIFY(repositories.applicationUsage.recordCheckpoint(active, 365));
+    QSqlQuery session(database);
+    QVERIFY(session.exec(QStringLiteral(
+        "SELECT ended_utc,end_reason,duration_ms FROM usage_sessions WHERE session_id='session-stale-retry'")));
+    QVERIFY(session.next());
+    QCOMPARE(session.value(0).toString(), QStringLiteral("2026-11-01T08:00:30.000Z"));
+    QCOMPARE(session.value(1).toString(), QStringLiteral("paused"));
+    QCOMPARE(session.value(2).toLongLong(), qint64(30000));
+    session.finish();
+    QVERIFY(session.exec(QStringLiteral(
+        "SELECT COUNT(*),COALESCE(SUM(duration_ms),0) FROM usage_segments "
+        "WHERE session_id='session-stale-retry'")));
+    QVERIFY(session.next());
+    QCOMPARE(session.value(0).toInt(), 2);
+    QCOMPARE(session.value(1).toLongLong(), qint64(30000));
+    session.finish();
+
+    // Also guard SQL writes from active-then-closed duplicates in one retry batch.
+    storage::ApplicationUsageCheckpoint mixed;
+    mixed.sessions = closed.sessions;
+    mixed.sessions += active.sessions;
+    QVERIFY(repositories.applicationUsage.recordCheckpoint(mixed, 365));
+    QVERIFY(session.exec(QStringLiteral(
+        "SELECT ended_utc,end_reason,duration_ms FROM usage_sessions WHERE session_id='session-stale-retry'")));
+    QVERIFY(session.next());
+    QCOMPARE(session.value(0).toString(), QStringLiteral("2026-11-01T08:00:30.000Z"));
+    QCOMPARE(session.value(1).toString(), QStringLiteral("paused"));
+    QCOMPARE(session.value(2).toLongLong(), qint64(30000));
+    session.finish();
+
+    database.close();
+    database = QSqlDatabase();
+    QSqlDatabase::removeDatabase(connection);
+}
+
+void ApplicationUsageFeatureTest::failedPreferenceWriteLeavesDurableValueAndDataUntouched()
+{
+    const QString connection = QStringLiteral("usage-failed-preference-%1")
+        .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+    QSqlDatabase database = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
+    database.setDatabaseName(QStringLiteral(":memory:"));
+    QVERIFY(database.open());
+    QVERIFY(storage::SchemaMigrator::apply(database));
+    storage::StorageRepositories repositories(database);
+
+    bool enabled = false;
+    int retention = 0;
+    QVector<storage::ApplicationUsageExclusion> exclusions;
+    QVERIFY(repositories.applicationUsage.loadConfiguration(&enabled, &retention, &exclusions));
+    QVERIFY(enabled);
+    QCOMPARE(retention, 365);
+
+    const QDate expiredDay = QDate::currentDate().addDays(-60);
+    const QString oldStart = QDateTime(expiredDay, QTime(10, 0))
+        .toUTC().toString(Qt::ISODateWithMs);
+    const QString oldEnd = QDateTime(expiredDay, QTime(10, 1))
+        .toUTC().toString(Qt::ISODateWithMs);
+    storage::ApplicationUsageCheckpoint oldHistory;
+    oldHistory.applications.push_back({QStringLiteral("path:c:/apps/old.exe"),
+        QStringLiteral("C:/Apps/old.exe"), QStringLiteral("old.exe"), QStringLiteral("Old"),
+        oldStart, oldEnd});
+    oldHistory.sessions.push_back({QStringLiteral("old-session"), QStringLiteral("path:c:/apps/old.exe"),
+        oldStart, oldEnd, oldEnd, QStringLiteral("closed"), 60000, false});
+    QVERIFY(repositories.applicationUsage.recordCheckpoint(oldHistory, 365));
+    QVERIFY(repositories.applicationUsage.setRetentionDays(90));
+
+    QSqlQuery fixture(database);
+    QVERIFY(fixture.exec(QStringLiteral(
+        "CREATE TRIGGER reject_short_retention BEFORE UPDATE ON usage_tracking_settings "
+        "WHEN NEW.key='retention_days' AND NEW.value='0' BEGIN SELECT RAISE(ABORT,'fixture'); END")));
+    QVERIFY(!repositories.applicationUsage.setRetentionDays(0));
+    QVERIFY(fixture.exec(QStringLiteral("DROP TRIGGER reject_short_retention")));
+    QVERIFY(repositories.applicationUsage.loadConfiguration(&enabled, &retention, &exclusions));
+    QCOMPARE(retention, 90);
+    QVERIFY(fixture.exec(QStringLiteral(
+        "SELECT COUNT(*) FROM usage_tracked_applications WHERE application_id='path:c:/apps/old.exe'")));
+    QVERIFY(fixture.next());
+    QCOMPARE(fixture.value(0).toInt(), 1);
+    fixture.finish();
+
+    QVERIFY(fixture.exec(QStringLiteral(
+        "CREATE TRIGGER reject_pause BEFORE INSERT ON usage_tracking_settings "
+        "WHEN NEW.key='enabled' BEGIN SELECT RAISE(ABORT,'fixture'); END")));
+    QVERIFY(!repositories.applicationUsage.setEnabled(false));
+    QVERIFY(fixture.exec(QStringLiteral("DROP TRIGGER reject_pause")));
+    QVERIFY(repositories.applicationUsage.loadConfiguration(&enabled, &retention, &exclusions));
+    QVERIFY(enabled);
+
+    // Rapid intent changes persist in order; reloading simulates a fresh service.
+    QVERIFY(repositories.applicationUsage.setEnabled(false));
+    QVERIFY(repositories.applicationUsage.setEnabled(true));
+    QVERIFY(repositories.applicationUsage.setEnabled(false));
+    QVERIFY(repositories.applicationUsage.loadConfiguration(&enabled, &retention, &exclusions));
+    QVERIFY(!enabled);
+    QCOMPARE(retention, 90);
 
     database.close();
     database = QSqlDatabase();

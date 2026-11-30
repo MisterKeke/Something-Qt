@@ -6,6 +6,7 @@ CheckBox {
     id: root
 
     property string accessibleLabel: ""
+    property int textFormat: Text.AutoText
     spacing: ThemeModule.Theme.controlSpacing
     font.family: ThemeModule.Theme.fontFamily
     font.pixelSize: ThemeModule.Theme.labelFontSize
@@ -38,6 +39,7 @@ CheckBox {
     contentItem: Text {
         leftPadding: root.indicator.width + root.spacing
         text: root.text
+        textFormat: root.textFormat
         font: root.font
         color: !root.enabled ? ThemeModule.Theme.textDisabled : ThemeModule.Theme.textPrimary
         verticalAlignment: Text.AlignVCenter

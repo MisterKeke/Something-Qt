@@ -43,6 +43,7 @@ ColumnLayout {
                 Layout.fillWidth: true
                 visible: root.rates.favoritesError.length > 0
                 text: root.rates.favoritesError
+                textFormat: Text.PlainText
                 color: ThemeModule.Theme.warning
                 wrapMode: Text.Wrap
                 font.pixelSize: 12
@@ -187,6 +188,7 @@ ColumnLayout {
                 visible: root.runningController.windows.count > 0
                          && root.runningController.errorMessage.length > 0
                 text: root.runningController.errorMessage
+                textFormat: Text.PlainText
                 color: ThemeModule.Theme.warning
                 wrapMode: Text.Wrap
                 Accessible.role: Accessible.AlertMessage

@@ -26,6 +26,7 @@ Button {
     contentItem: Text {
         id: label
         text: root.text
+        textFormat: Text.PlainText
         color: root.enabled ? ThemeModule.Theme.textPrimary
                              : ThemeModule.Theme.textDisabled
         Behavior on color { ColorAnimation { duration: ThemeModule.Theme.controlMotion } }

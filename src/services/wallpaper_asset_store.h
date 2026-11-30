@@ -31,8 +31,9 @@ public:
     static bool stageDeletion(const QString &profileDirectory,
                               const storage::Wallpaper &wallpaper,
                               QString *stagedPath);
-    static void restoreDeletion(const QString &originalPath, const QString &stagedPath);
-    static void finishDeletion(const QString &stagedPath);
+    static void restoreDeletion(const QString &profileDirectory,
+                                const QString &originalPath, const QString &stagedPath);
+    static void finishDeletion(const QString &profileDirectory, const QString &stagedPath);
     static void removeAbandonedStagingFiles(const QString &profileDirectory);
     static void recoverStagedDeletions(const QString &profileDirectory,
                                        const QStringList &persistedFilenames);

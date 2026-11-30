@@ -97,6 +97,10 @@ private:
         int nextAction{0};
         QString actionStartedAtUtc;
         bool stopping{false};
+        bool launchInFlight{false};
+        application::CancellationSource launchCancellation;
+        QString requestedFinalStatus;
+        QString requestedFinalError;
     };
     struct AdmissionCandidate final {
         QString key;

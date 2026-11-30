@@ -476,6 +476,7 @@ Item {
                                               : rateStatus === "missing" ? qsTr("No rate found")
                                               : rateStatus === "error" ? rateError
                                               : qsTr("Rate not loaded")
+                                        textFormat: Text.PlainText
                                         color: rateStatus === "error" ? ThemeModule.Theme.warning : ThemeModule.Theme.textSecondary
                                         font.pixelSize: 11
                                         elide: Text.ElideRight
@@ -492,6 +493,7 @@ Item {
                     Label {
                         visible: currencyController.notification.length > 0
                         text: currencyController.notification
+                        textFormat: Text.PlainText
                         color: ThemeModule.Theme.success
                         font.pixelSize: 12
                         wrapMode: Text.Wrap

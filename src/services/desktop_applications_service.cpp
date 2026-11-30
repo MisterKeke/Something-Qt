@@ -321,7 +321,9 @@ domain::AppError DesktopApplicationsService::launchSavedRecord(
     domain::AppError error = resolveLaunchPath(record, platform, &path);
     if (error.isError()) return error;
     if (cancelled()) return domain::AppError::cancelled();
-    return platform->launchExecutable(path, cancellation);
+    const application::CancellationToken nativeCancellation = additionalCancellation
+        ? cancellation.combinedWith(*additionalCancellation) : cancellation;
+    return platform->launchExecutable(path, nativeCancellation);
 }
 
 } // namespace something::services

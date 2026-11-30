@@ -1,4 +1,5 @@
 #include "legacy_data_import_service.h"
+#include "managed_asset_path.h"
 
 #include "../domain/favorite_rules.h"
 #include "../domain/steam_game.h"
@@ -31,6 +32,10 @@
 namespace something::services {
 namespace {
 
+using managedassets::ensureManagedAssetDirectory;
+using managedassets::managedProfilePath;
+using managedassets::pathIsWithin;
+
 constexpr qint64 maximumPlanBytes = 64LL * 1024LL * 1024LL;
 constexpr qint64 maximumWallpaperBytes = 20LL * 1024LL * 1024LL;
 constexpr qint64 maximumIconBytes = 5LL * 1024LL * 1024LL;
@@ -57,47 +62,6 @@ QString journalPath(const QString &profileDirectory)
     return QDir(profileDirectory).filePath(QStringLiteral(".legacy-import-journal.json"));
 }
 
-bool within(const QString &parent, const QString &path)
-{
-#ifdef Q_OS_WIN
-    constexpr Qt::CaseSensitivity sensitivity = Qt::CaseInsensitive;
-#else
-    constexpr Qt::CaseSensitivity sensitivity = Qt::CaseSensitive;
-#endif
-    const QString base = QDir::cleanPath(parent);
-    const QString candidate = QDir::cleanPath(path);
-    const QString prefix = base.endsWith(QLatin1Char('/')) ? base : base + QLatin1Char('/');
-    return candidate.compare(base, sensitivity) == 0
-        || candidate.startsWith(prefix, sensitivity);
-}
-
-bool managedPath(const QString &profileDirectory, const QString &path)
-{
-    const QFileInfo profile(profileDirectory);
-    const QString canonicalProfile = profile.canonicalFilePath();
-    if (canonicalProfile.isEmpty() || !profile.isDir() || profile.isSymLink() || profile.isJunction()
-        || !within(profile.absoluteFilePath(), canonicalProfile)
-        || !within(canonicalProfile, profile.absoluteFilePath())
-        || !within(profile.absoluteFilePath(), QFileInfo(path).absoluteFilePath())) return false;
-    QFileInfo ancestor(path);
-    while (!ancestor.exists()) {
-        if (ancestor.isSymLink() || ancestor.isJunction()) return false;
-        const QString parent = ancestor.absolutePath();
-        if (parent == ancestor.absoluteFilePath()) return false;
-        ancestor = QFileInfo(parent);
-    }
-    const QString canonical = ancestor.canonicalFilePath();
-    return !ancestor.isSymLink() && !ancestor.isJunction() && within(canonicalProfile, canonical)
-        && within(ancestor.absoluteFilePath(), canonical) && within(canonical, ancestor.absoluteFilePath());
-}
-
-bool ensureManagedDirectory(const QString &profileDirectory, const QString &relative)
-{
-    const QString path = QDir(profileDirectory).filePath(relative);
-    return managedPath(profileDirectory, path) && QDir().mkpath(path)
-        && managedPath(profileDirectory, path);
-}
-
 bool sameFileSnapshot(const QFileInfo &before, const QFileInfo &after)
 {
     return before.exists() == after.exists()
@@ -107,12 +71,13 @@ bool sameFileSnapshot(const QFileInfo &before, const QFileInfo &after)
 }
 
 bool copyClosedSnapshotFile(const QString &source, const QString &destination,
+                            const QString &profileDirectory,
                             const application::CancellationToken &cancellation)
 {
     const QFileInfo before(source);
     if (!before.exists() || !before.isFile() || before.isSymLink() || before.isJunction()) return false;
     if (cancellation.isCancellationRequested()) return false;
-    if (!QDir().mkpath(QFileInfo(destination).absolutePath())) return false;
+    if (!managedProfilePath(profileDirectory, destination)) return false;
     QFile sourceFile(source);
     if (!sourceFile.open(QIODevice::ReadOnly)) return false;
     QSaveFile target(destination);
@@ -129,10 +94,11 @@ bool copyClosedSnapshotFile(const QString &source, const QString &destination,
             return false;
         }
     }
-    if (!target.commit()) return false;
+    if (!managedProfilePath(profileDirectory, destination)
+        || !target.commit() || !managedProfilePath(profileDirectory, destination)) return false;
     QFileInfo after(source);
     if (!sameFileSnapshot(before, after)) {
-        QFile::remove(destination);
+        if (managedProfilePath(profileDirectory, destination)) QFile::remove(destination);
         return false;
     }
     QFile::setPermissions(destination, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
@@ -306,7 +272,7 @@ bool copyAsset(const QString &sourceRoot, const QString &profileDirectory,
     const QString canonicalBase = baseInfo.canonicalFilePath();
     const QString canonicalFile = sourceInfo.canonicalFilePath();
     if (canonicalBase.isEmpty() || canonicalFile.isEmpty() || baseInfo.isSymLink() || baseInfo.isJunction()
-        || !within(sourceRoot, canonicalBase)
+        || !pathIsWithin(sourceRoot, canonicalBase)
         || sourceInfo.isSymLink() || sourceInfo.isJunction() || !sourceInfo.isFile()
         || QFileInfo(canonicalFile).absolutePath().compare(canonicalBase, Qt::CaseInsensitive) != 0
         || sourceInfo.size() <= 0) return false;
@@ -357,7 +323,7 @@ bool copyAsset(const QString &sourceRoot, const QString &profileDirectory,
     if (!safeRelativeAsset(importId, stageRelative, targetRelative, kind)) return false;
     const QString stagedPath = QDir(profileDirectory).filePath(stageRelative);
     *failureReason = QStringLiteral("target-storage-failure");
-    if (!ensureManagedDirectory(profileDirectory, QStringLiteral(".legacy-import-staging/")
+    if (!ensureManagedAssetDirectory(profileDirectory, QStringLiteral(".legacy-import-staging/")
                                   + importId + QStringLiteral("/assets"))) return false;
     QSaveFile target(stagedPath);
     if (!target.open(QIODevice::WriteOnly)) return false;
@@ -422,7 +388,7 @@ bool loadJsonFile(const QString &path, QJsonObject *object)
 bool matchesAssetFile(const QString &profileDirectory, const QString &path,
                        const QJsonObject &asset)
 {
-    if (!managedPath(profileDirectory, path)) return false;
+    if (!managedProfilePath(profileDirectory, path)) return false;
     const QFileInfo info(path);
     const qint64 expectedSize = asset.value(QStringLiteral("byteSize")).toString().toLongLong();
     const QString expectedHash = asset.value(QStringLiteral("sha256")).toString();
@@ -439,7 +405,7 @@ bool removeStageTree(const QString &profileDirectory, const QString &path, int d
 {
     const QFileInfo entry(path);
     if (depth > 4 || entry.isSymLink() || entry.isJunction()
-        || !managedPath(profileDirectory, path)) return false;
+        || !managedProfilePath(profileDirectory, path)) return false;
     if (entry.isFile()) return QFile::remove(path);
     if (!entry.isDir()) return false;
     const QFileInfoList children = QDir(path).entryInfoList(
@@ -485,13 +451,13 @@ domain::AppError LegacyDataImportService::prepare(
     const QString sourceDb = sourceInfo.canonicalFilePath();
     const QString sourceRoot = QFileInfo(sourceDb).absolutePath();
     const QString canonicalProfile = QFileInfo(profileDirectory).canonicalFilePath();
-    if (canonicalProfile.isEmpty() || within(sourceRoot, canonicalProfile)
-        || within(canonicalProfile, sourceRoot)) return domain::AppError(domain::ErrorCategory::Validation);
+    if (canonicalProfile.isEmpty() || pathIsWithin(sourceRoot, canonicalProfile)
+        || pathIsWithin(canonicalProfile, sourceRoot)) return domain::AppError(domain::ErrorCategory::Validation);
     const QString stage = stageRoot(profileDirectory, importId);
     if (QFileInfo::exists(stage) || QFileInfo(stage).isSymLink() || QFileInfo(stage).isJunction())
         return domain::AppError(domain::ErrorCategory::Conflict);
     const QString snapshot = QDir(stage).filePath(QStringLiteral("snapshot/database.db"));
-    if (!ensureManagedDirectory(profileDirectory, QStringLiteral(".legacy-import-staging/")
+    if (!ensureManagedAssetDirectory(profileDirectory, QStringLiteral(".legacy-import-staging/")
                                   + importId + QStringLiteral("/snapshot")))
         return domain::AppError(domain::ErrorCategory::Storage);
 
@@ -505,8 +471,11 @@ domain::AppError LegacyDataImportService::prepare(
     for (qsizetype i = 0; i < sourceNames.size(); ++i) {
         if (!before.at(i).exists()) continue;
         const QString copiedName = QStringLiteral("database.db") + suffixes.at(i);
-        if (!copyClosedSnapshotFile(before.at(i).absoluteFilePath(),
+        if (!ensureManagedAssetDirectory(profileDirectory, QStringLiteral(".legacy-import-staging/")
+                                      + importId + QStringLiteral("/snapshot"))
+            || !copyClosedSnapshotFile(before.at(i).absoluteFilePath(),
                                     QDir(QFileInfo(snapshot).absolutePath()).filePath(copiedName),
+                                    profileDirectory,
                                     cancellation)) {
             removeStageDirectory(profileDirectory, importId);
             return cancellation.isCancellationRequested() ? domain::AppError::cancelled()
@@ -535,12 +504,24 @@ domain::AppError LegacyDataImportService::prepare(
     int schemaVersion = 0;
     bool readOk = false;
     {
+        if (!managedProfilePath(profileDirectory, snapshot)) {
+            removeStageDirectory(profileDirectory, importId);
+            return domain::AppError(domain::ErrorCategory::Storage);
+        }
         QSqlDatabase database = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connectionName);
         database.setDatabaseName(snapshot);
         if (database.open()) {
+            QSqlQuery trustedSchema(database);
+            QSqlQuery trustedSchemaCheck(database);
+            readOk = trustedSchema.exec(QStringLiteral("PRAGMA trusted_schema=OFF"))
+                && trustedSchemaCheck.exec(QStringLiteral("PRAGMA trusted_schema"));
+            if (readOk && trustedSchemaCheck.next())
+                readOk = trustedSchemaCheck.value(0).toInt() == 0;
+            trustedSchema.finish();
+            trustedSchemaCheck.finish();
             QSqlQuery integrity(database);
             QSqlQuery checkpoint(database);
-            readOk = integrity.exec(QStringLiteral("PRAGMA integrity_check"))
+            readOk = readOk && integrity.exec(QStringLiteral("PRAGMA integrity_check"))
                 && integrity.next() && integrity.value(0).toString() == QStringLiteral("ok");
             integrity.finish();
             if (readOk) readOk = readSourceVersion(database, &schemaVersion)
@@ -549,6 +530,16 @@ domain::AppError LegacyDataImportService::prepare(
                 readOk = checkpoint.exec(QStringLiteral("PRAGMA wal_checkpoint(TRUNCATE)"))
                     && checkpoint.next() && checkpoint.value(0).toInt() == 0;
                 checkpoint.finish();
+            }
+            if (readOk) {
+                QSqlQuery queryOnly(database);
+                QSqlQuery queryOnlyCheck(database);
+                readOk = queryOnly.exec(QStringLiteral("PRAGMA query_only=ON"))
+                    && queryOnlyCheck.exec(QStringLiteral("PRAGMA query_only"));
+                if (readOk && queryOnlyCheck.next())
+                    readOk = queryOnlyCheck.value(0).toInt() == 1;
+                queryOnly.finish();
+                queryOnlyCheck.finish();
             }
             if (readOk) {
                 const QList<QPair<QString, QStringList>> sourceQueries{
@@ -1062,7 +1053,8 @@ domain::AppError LegacyDataImportService::prepare(
                            {QStringLiteral("rows"), allRows},
                            {QStringLiteral("assets"), assets},
                            {QStringLiteral("report"), report}};
-    if (cancellation.isCancellationRequested() || !writeJsonFile(planPath, plan)) {
+    if (cancellation.isCancellationRequested() || !managedProfilePath(profileDirectory, planPath)
+        || !writeJsonFile(planPath, plan)) {
         removeStageDirectory(profileDirectory, importId);
         return cancellation.isCancellationRequested() ? domain::AppError::cancelled()
             : domain::AppError(domain::ErrorCategory::Storage);
@@ -1082,7 +1074,7 @@ domain::AppError LegacyDataImportService::installAssets(
     if (!validId(importId)) return domain::AppError(domain::ErrorCategory::Validation);
     const QString expectedPlan = QDir(stageRoot(profileDirectory, importId)).filePath(QStringLiteral("plan.json"));
     if (QDir::cleanPath(planPath) != QDir::cleanPath(expectedPlan)
-        || !managedPath(profileDirectory, planPath)
+        || !managedProfilePath(profileDirectory, planPath)
         || QFileInfo::exists(journalPath(profileDirectory)))
         return domain::AppError(domain::ErrorCategory::Conflict);
     QJsonObject plan;
@@ -1102,14 +1094,14 @@ domain::AppError LegacyDataImportService::installAssets(
         const QString targetPath = QDir(profileDirectory).filePath(targetRelative);
         if (targetFiles.contains(targetRelative) || QFileInfo::exists(targetPath)
             || !matchesAssetFile(profileDirectory, stagedPath, asset)
-            || !ensureManagedDirectory(profileDirectory, targetDirectoryForKind(kind)))
+            || !ensureManagedAssetDirectory(profileDirectory, targetDirectoryForKind(kind)))
             return domain::AppError(domain::ErrorCategory::Validation);
         targetFiles.insert(targetRelative);
     }
     const QJsonObject journal{{QStringLiteral("importId"), importId},
                               {QStringLiteral("stageRelative"), QStringLiteral(".legacy-import-staging/") + importId},
                               {QStringLiteral("assets"), assets}};
-    if (!managedPath(profileDirectory, journalPath(profileDirectory))
+    if (!managedProfilePath(profileDirectory, journalPath(profileDirectory))
         || !writeJsonFile(journalPath(profileDirectory), journal))
         return domain::AppError(domain::ErrorCategory::Storage);
 
@@ -1121,7 +1113,7 @@ domain::AppError LegacyDataImportService::installAssets(
         const QJsonObject asset = value.toObject();
         const QString source = QDir(profileDirectory).filePath(asset.value(QStringLiteral("stageRelative")).toString());
         const QString target = QDir(profileDirectory).filePath(asset.value(QStringLiteral("targetRelative")).toString());
-        if (!managedPath(profileDirectory, source) || !managedPath(profileDirectory, target)
+        if (!managedProfilePath(profileDirectory, source) || !managedProfilePath(profileDirectory, target)
             || !QFileInfo::exists(source) || QFileInfo::exists(target) || !QFile::rename(source, target)) {
             rollback(profileDirectory, importId);
             return domain::AppError(domain::ErrorCategory::Storage);
@@ -1145,7 +1137,7 @@ domain::AppError LegacyDataImportService::rollback(const QString &profileDirecto
             : domain::AppError(domain::ErrorCategory::Storage);
     }
     QJsonObject journal;
-    if (!managedPath(profileDirectory, path) || !loadJsonFile(path, &journal)
+    if (!managedProfilePath(profileDirectory, path) || !loadJsonFile(path, &journal)
         || !validJournal(journal, importId))
         return domain::AppError(domain::ErrorCategory::Validation);
     bool cleaned = true;
@@ -1173,7 +1165,7 @@ domain::AppError LegacyDataImportService::finish(const QString &profileDirectory
     if (!QFileInfo::exists(path)) return removeStageDirectory(profileDirectory, importId)
         ? domain::AppError::none() : domain::AppError(domain::ErrorCategory::Storage);
     QJsonObject journal;
-    if (!managedPath(profileDirectory, path) || !loadJsonFile(path, &journal)
+    if (!managedProfilePath(profileDirectory, path) || !loadJsonFile(path, &journal)
         || !validJournal(journal, importId))
         return domain::AppError(domain::ErrorCategory::Validation);
     if (!removeStageDirectory(profileDirectory, importId))
@@ -1194,7 +1186,7 @@ domain::AppError LegacyDataImportService::journalImportId(
         return domain::AppError::none();
     }
     QJsonObject journal;
-    if (!managedPath(profileDirectory, path) || !loadJsonFile(path, &journal))
+    if (!managedProfilePath(profileDirectory, path) || !loadJsonFile(path, &journal))
         return domain::AppError(domain::ErrorCategory::Validation);
     const QString value = journal.value(QStringLiteral("importId")).toString();
     if (!validJournal(journal, value))
@@ -1233,10 +1225,10 @@ domain::AppError LegacyDataImportService::saveReport(
     QJsonParseError error;
     const QJsonDocument document = QJsonDocument::fromJson(reportJson.toUtf8(), &error);
     if (error.error != QJsonParseError::NoError || !document.isObject()
-        || !ensureManagedDirectory(profileDirectory, QStringLiteral("import-reports")))
+        || !ensureManagedAssetDirectory(profileDirectory, QStringLiteral("import-reports")))
         return domain::AppError(domain::ErrorCategory::Validation);
     const QString path = QDir(profileDirectory).filePath(QStringLiteral("import-reports/") + importId + QStringLiteral(".json"));
-    return managedPath(profileDirectory, path) && writeJsonFile(path, document.object())
+    return managedProfilePath(profileDirectory, path) && writeJsonFile(path, document.object())
         ? domain::AppError::none() : domain::AppError(domain::ErrorCategory::Storage);
 }
 

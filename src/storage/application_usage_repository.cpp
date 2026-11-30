@@ -207,9 +207,23 @@ bool ApplicationUsageRepository::recordCheckpoint(const ApplicationUsageCheckpoi
     session.prepare(QStringLiteral(
         "INSERT INTO usage_sessions(session_id, application_id, started_utc, ended_utc, duration_ms, "
         "end_reason, last_checkpoint_utc) VALUES(?, ?, ?, ?, ?, ?, ?) "
-        "ON CONFLICT(session_id) DO UPDATE SET ended_utc=excluded.ended_utc, "
-        "duration_ms=excluded.duration_ms, end_reason=excluded.end_reason, "
-        "last_checkpoint_utc=excluded.last_checkpoint_utc"));
+        "ON CONFLICT(session_id) DO UPDATE SET "
+        "ended_utc=CASE WHEN usage_sessions.ended_utc IS NOT NULL AND "
+        "(excluded.ended_utc IS NULL OR excluded.last_checkpoint_utc<usage_sessions.last_checkpoint_utc) "
+        "OR (usage_sessions.ended_utc IS NULL AND excluded.ended_utc IS NULL AND "
+        "excluded.last_checkpoint_utc<usage_sessions.last_checkpoint_utc) "
+        "THEN usage_sessions.ended_utc ELSE excluded.ended_utc END, "
+        "duration_ms=CASE WHEN usage_sessions.ended_utc IS NOT NULL AND "
+        "(excluded.ended_utc IS NULL OR excluded.last_checkpoint_utc<usage_sessions.last_checkpoint_utc) "
+        "OR (usage_sessions.ended_utc IS NULL AND excluded.ended_utc IS NULL AND "
+        "excluded.last_checkpoint_utc<usage_sessions.last_checkpoint_utc) "
+        "THEN usage_sessions.duration_ms ELSE excluded.duration_ms END, "
+        "end_reason=CASE WHEN usage_sessions.ended_utc IS NOT NULL AND "
+        "(excluded.ended_utc IS NULL OR excluded.last_checkpoint_utc<usage_sessions.last_checkpoint_utc) "
+        "OR (usage_sessions.ended_utc IS NULL AND excluded.ended_utc IS NULL AND "
+        "excluded.last_checkpoint_utc<usage_sessions.last_checkpoint_utc) "
+        "THEN usage_sessions.end_reason ELSE excluded.end_reason END, "
+        "last_checkpoint_utc=MAX(usage_sessions.last_checkpoint_utc,excluded.last_checkpoint_utc)"));
     for (const auto &record : checkpoint.sessions) {
         session.bindValue(0, record.sessionId);
         session.bindValue(1, record.applicationId);

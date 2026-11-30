@@ -1,5 +1,7 @@
 #include "steam_artwork_image_provider.h"
 
+#include "../services/managed_asset_path.h"
+
 #include <QDir>
 #include <QCryptographicHash>
 #include <QFile>
@@ -16,7 +18,8 @@ namespace something::providers {
 SteamArtworkImageProvider::SteamArtworkImageProvider(QString profileDirectory)
     : QQuickImageProvider(QQuickImageProvider::Image,
                           QQuickImageProvider::ForceAsynchronousImageLoading),
-      m_directory(QDir(std::move(profileDirectory)).filePath(
+      m_profileDirectory(std::move(profileDirectory)),
+      m_directory(QDir(m_profileDirectory).filePath(
           QStringLiteral("assets/steam-game-artwork"))),
       m_cache(24 * 1024)
 {
@@ -29,16 +32,7 @@ QImage SteamArtworkImageProvider::requestImage(const QString &id, QSize *size,
         QStringLiteral("^[1-9][0-9]{0,9}-[a-f0-9]{64}\\.(jpg|png|webp)$"));
     if (!valid.match(id).hasMatch()) return {};
 
-    const QFileInfo artworkDirectory(m_directory);
-    const QFileInfo assetsDirectory(QDir(m_directory).filePath(QStringLiteral("..")));
-    const QFileInfo profileDirectory(QDir(m_directory).filePath(QStringLiteral("../..")));
-    if (!artworkDirectory.isDir() || artworkDirectory.isSymLink()
-        || !assetsDirectory.isDir() || assetsDirectory.isSymLink()
-        || !profileDirectory.isDir() || profileDirectory.isSymLink()) return {};
-    const QString expectedDirectory = QDir::cleanPath(QDir(profileDirectory.canonicalFilePath())
-        .filePath(QStringLiteral("assets/steam-game-artwork")));
-    if (artworkDirectory.canonicalFilePath() != expectedDirectory
-        || QDir::cleanPath(artworkDirectory.absoluteFilePath()) != expectedDirectory) return {};
+    if (!managedassets::managedAssetPath(m_profileDirectory, m_directory)) return {};
 
     QSize target = requestedSize;
     if (!target.isValid() || target.isEmpty()) target = QSize(384, 216);
@@ -55,7 +49,8 @@ QImage SteamArtworkImageProvider::requestImage(const QString &id, QSize *size,
     }
 
     const QFileInfo file(QDir(m_directory).filePath(id));
-    if (!file.isFile() || file.isSymLink() || file.size() <= 0
+    if (!file.isFile() || !managedassets::managedAssetPath(m_profileDirectory, file.filePath())
+        || file.size() <= 0
         || file.size() > 2LL * 1024LL * 1024LL) return {};
     QFile content(file.filePath());
     if (!content.open(QIODevice::ReadOnly)) return {};

@@ -1,4 +1,5 @@
 #include "setup_icon_store.h"
+#include "managed_asset_path.h"
 
 #include <QDir>
 #include <QFile>
@@ -79,20 +80,28 @@ domain::AppError SetupIconStore::stageImport(
         return domain::AppError(domain::ErrorCategory::Validation);
 
     const QString dir = directory(profileDirectory);
-    if (!QDir().mkpath(dir)) return domain::AppError(domain::ErrorCategory::Storage);
+    if (!managedassets::ensureManagedAssetDirectory(
+            profileDirectory, QStringLiteral("assets/setup-icons")))
+        return domain::AppError(domain::ErrorCategory::Storage);
     const QString id = QUuid::createUuid().toString(QUuid::Id128).toLower();
     const QString staging = QStringLiteral(".setup-icon-upload-%1.tmp").arg(id);
-    QFile output(QDir(dir).filePath(staging));
+    const QString stagingPath = QDir(dir).filePath(staging);
+    if (!managedassets::managedAssetPath(profileDirectory, stagingPath))
+        return domain::AppError(domain::ErrorCategory::Storage);
+    QFile output(stagingPath);
     if (!output.open(QIODevice::WriteOnly | QIODevice::NewOnly))
         return domain::AppError(domain::ErrorCategory::Storage);
     output.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     const bool written = output.write(bytes) == bytes.size() && output.flush();
     output.close();
     if (!written || cancellation.isCancellationRequested()) {
-        QFile::remove(output.fileName());
+        if (managedassets::managedAssetPath(profileDirectory, output.fileName()))
+            QFile::remove(output.fileName());
         return cancellation.isCancellationRequested() ? domain::AppError::cancelled()
             : domain::AppError(domain::ErrorCategory::Storage);
     }
+    if (!managedassets::managedAssetPath(profileDirectory, output.fileName()))
+        return domain::AppError(domain::ErrorCategory::Storage);
     result->asset = {id + QLatin1Char('.') + extension, mimeFor(extension), bytes.size()};
     result->stagingFilename = staging;
     return domain::AppError::none();
@@ -104,30 +113,40 @@ bool SetupIconStore::install(const QString &profileDirectory, const StagedSetupI
     const QDir dir(directory(profileDirectory));
     const QString source = dir.filePath(icon.stagingFilename);
     const QString destination = dir.filePath(icon.asset.filename);
-    return QFileInfo::exists(source) && !QFileInfo::exists(destination)
+    return managedassets::ensureManagedAssetDirectory(
+               profileDirectory, QStringLiteral("assets/setup-icons"))
+        && managedassets::managedAssetPath(profileDirectory, source)
+        && managedassets::managedAssetPath(profileDirectory, destination)
+        && QFileInfo::exists(source) && !QFileInfo::exists(destination)
         && QFile::rename(source, destination);
 }
 
 void SetupIconStore::discard(const QString &profileDirectory, const StagedSetupIcon &icon)
 {
-    if (validStagingName(icon.stagingFilename))
-        QFile::remove(QDir(directory(profileDirectory)).filePath(icon.stagingFilename));
+    if (validStagingName(icon.stagingFilename)) {
+        const QString path = QDir(directory(profileDirectory)).filePath(icon.stagingFilename);
+        if (managedassets::managedAssetPath(profileDirectory, path)) QFile::remove(path);
+    }
 }
 
 bool SetupIconStore::remove(const QString &profileDirectory, const QString &filename)
 {
     if (!validAssetName(filename)) return false;
     const QString path = QDir(directory(profileDirectory)).filePath(filename);
-    return !QFileInfo::exists(path) || QFile::remove(path);
+    return managedassets::managedAssetPath(profileDirectory, path)
+        && (!QFileInfo::exists(path) || QFile::remove(path));
 }
 
 void SetupIconStore::removeAbandonedStagingFiles(const QString &profileDirectory)
 {
     const QDir dir(directory(profileDirectory));
-    if (!dir.exists()) return;
+    if (!dir.exists() || !managedassets::managedAssetPath(
+            profileDirectory, dir.absolutePath())) return;
     const QFileInfoList files = dir.entryInfoList({QStringLiteral(".setup-icon-upload-*.tmp")},
         QDir::Files | QDir::Hidden | QDir::NoSymLinks);
-    for (const QFileInfo &file : files) QFile::remove(file.absoluteFilePath());
+    for (const QFileInfo &file : files)
+        if (managedassets::managedAssetPath(profileDirectory, file.absoluteFilePath()))
+            QFile::remove(file.absoluteFilePath());
 }
 
 } // namespace something::services

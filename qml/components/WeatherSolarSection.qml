@@ -72,6 +72,7 @@ Item {
                 }
                 Label {
                     text: root.dayLabel
+                    textFormat: Text.PlainText
                     visible: text.length > 0
                     color: ThemeModule.Theme.textSecondary
                     font.family: ThemeModule.Theme.fontFamily
@@ -102,6 +103,7 @@ Item {
                             Label {
                                 Layout.fillWidth: true
                                 text: root.hasValue("Sunrise") ? root.value("sunrise") : "—"
+                                textFormat: Text.PlainText
                                 color: ThemeModule.Theme.textPrimary
                                 font.family: ThemeModule.Theme.fontFamily
                                 font.pixelSize: 13
@@ -135,6 +137,7 @@ Item {
                             Label {
                                 Layout.fillWidth: true
                                 text: root.hasValue("Sunset") ? root.value("sunset") : "—"
+                                textFormat: Text.PlainText
                                 color: ThemeModule.Theme.textPrimary
                                 font.family: ThemeModule.Theme.fontFamily
                                 font.pixelSize: 13
@@ -169,6 +172,7 @@ Item {
                                 Layout.fillWidth: true
                                 text: root.hasValue("DaylightDuration")
                                       ? root.value("daylightDuration") : "—"
+                                textFormat: Text.PlainText
                                 color: ThemeModule.Theme.textPrimary
                                 font.family: ThemeModule.Theme.fontFamily
                                 font.pixelSize: 13
@@ -193,6 +197,7 @@ Item {
                 Label {
                     visible: root.flag("hasSolarState")
                     text: root.stateText()
+                    textFormat: Text.PlainText
                     color: ThemeModule.Theme.accentCyanLight
                     font.family: ThemeModule.Theme.fontFamily
                     font.pixelSize: ThemeModule.Theme.metadataFontSize
@@ -203,6 +208,7 @@ Item {
                     visible: root.flag("hasNextEvent")
                     text: qsTr("%1 in %2").arg(root.eventText())
                              .arg(root.remainingText(root.value("secondsUntilNextEvent")))
+                    textFormat: Text.PlainText
                     color: ThemeModule.Theme.textSecondary
                     font.family: ThemeModule.Theme.fontFamily
                     font.pixelSize: ThemeModule.Theme.metadataFontSize

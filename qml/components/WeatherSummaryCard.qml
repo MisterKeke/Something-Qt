@@ -36,6 +36,7 @@ Button {
             }
             Label {
                 text: root.hasForecast ? String(root.controller.primaryToday.date || "") : "›"
+                textFormat: Text.PlainText
                 color: ThemeModule.Theme.textSecondary
                 font.pixelSize: 11
             }
@@ -43,13 +44,14 @@ Button {
         Label {
             Layout.fillWidth: true
             text: root.hasForecast ? root.controller.primaryLocation : qsTr("Your local forecast")
+            textFormat: Text.PlainText
             color: ThemeModule.Theme.textSecondary
             elide: Text.ElideRight
             font.pixelSize: 12
         }
         RowLayout {
             Layout.fillWidth: true
-            Label { text: root.hasForecast ? root.controller.primaryCurrent.icon || "☼" : "☼"; color: ThemeModule.Theme.textPrimary; font.pixelSize: 25 }
+            Label { text: root.hasForecast ? root.controller.primaryCurrent.icon || "☼" : "☼"; textFormat: Text.PlainText; color: ThemeModule.Theme.textPrimary; font.pixelSize: 25 }
             Label {
                 text: root.hasForecast && root.controller.primaryCurrent.hasTemperature
                     ? Math.round(root.controller.primaryCurrent.temperature) + "°" : "—"
@@ -61,6 +63,7 @@ Button {
                 Layout.fillWidth: true
                 text: root.hasForecast ? root.controller.primaryCurrent.condition || qsTr("Unavailable")
                                       : root.controller.primaryLoading ? qsTr("Loading…") : qsTr("Choose a city")
+                textFormat: Text.PlainText
                 color: ThemeModule.Theme.textPrimary
                 font.pixelSize: 12
                 wrapMode: Text.Wrap
@@ -70,6 +73,7 @@ Button {
             Layout.fillWidth: true
             text: root.hasForecast ? qsTr("High %1° · Low %2°").arg(Math.round(root.controller.primaryToday.maximum)).arg(Math.round(root.controller.primaryToday.minimum))
                                   : qsTr("Open Weather to search for a city")
+            textFormat: Text.PlainText
             color: ThemeModule.Theme.textSecondary
             font.pixelSize: 12
             wrapMode: Text.Wrap
@@ -78,6 +82,7 @@ Button {
             Layout.fillWidth: true
             visible: root.hasForecast && root.controller.primaryError.length > 0
             text: root.controller.primaryStatus
+            textFormat: Text.PlainText
             color: ThemeModule.Theme.warning
             font.pixelSize: 11
             wrapMode: Text.Wrap

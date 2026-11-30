@@ -1,5 +1,7 @@
 #include "application_icon_image_provider.h"
 
+#include "../services/managed_asset_path.h"
+
 #include <QDir>
 #include <QFileInfo>
 #include <QImageReader>
@@ -13,7 +15,8 @@ namespace something::providers {
 ApplicationIconImageProvider::ApplicationIconImageProvider(QString profileDirectory)
     : QQuickImageProvider(QQuickImageProvider::Image,
                           QQuickImageProvider::ForceAsynchronousImageLoading)
-    , m_directory(QDir(std::move(profileDirectory)).filePath(QStringLiteral("assets/application-icons")))
+    , m_profileDirectory(std::move(profileDirectory))
+    , m_directory(QDir(m_profileDirectory).filePath(QStringLiteral("assets/application-icons")))
     , m_cache(8 * 1024)
 {
 }
@@ -38,7 +41,7 @@ QImage ApplicationIconImageProvider::requestImage(const QString &id, QSize *size
     }
     const QString path = QDir(m_directory).filePath(id);
     const QFileInfo file(path);
-    if (!file.isFile() || file.isSymLink()) return {};
+    if (!file.isFile() || !managedassets::managedAssetPath(m_profileDirectory, path)) return {};
     QImageReader reader(path);
     reader.setAutoTransform(true);
     reader.setDecideFormatFromContent(true);

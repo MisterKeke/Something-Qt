@@ -362,6 +362,7 @@ Item {
                     width: parent.width
                     visible: root.controller.errorMessage.length > 0
                     text: root.controller.errorMessage
+                    textFormat: Text.PlainText
                     color: ThemeModule.Theme.error
                     font.family: ThemeModule.Theme.fontFamily
                     font.pixelSize: 13
@@ -443,6 +444,7 @@ Item {
                                         Label {
                                             Layout.fillWidth: true
                                             text: modelData.name
+                                            textFormat: Text.PlainText
                                             color: ThemeModule.Theme.textPrimary
                                             font.family: ThemeModule.Theme.fontFamily
                                             font.pixelSize: 16
@@ -453,6 +455,7 @@ Item {
                                             Layout.fillWidth: true
                                             text: root.triggerLabel(modelData.triggerType)
                                                   + " · " + String(modelData.actionSummary || qsTr("No actions"))
+                                            textFormat: Text.PlainText
                                             color: ThemeModule.Theme.textSecondary
                                             font.family: ThemeModule.Theme.fontFamily
                                             font.pixelSize: 12
@@ -471,6 +474,7 @@ Item {
                                     Layout.fillWidth: true
                                     visible: String(modelData.description || "").length > 0
                                     text: modelData.description
+                                    textFormat: Text.PlainText
                                     color: ThemeModule.Theme.textSecondary
                                     font.family: ThemeModule.Theme.fontFamily
                                     font.pixelSize: 13
@@ -480,6 +484,7 @@ Item {
                                     Layout.fillWidth: true
                                     visible: String(modelData.lastExecutionError || "").length > 0
                                     text: modelData.lastExecutionError
+                                    textFormat: Text.PlainText
                                     color: ThemeModule.Theme.error
                                     font.family: ThemeModule.Theme.fontFamily
                                     font.pixelSize: 12
@@ -488,6 +493,7 @@ Item {
                                 Label {
                                     Layout.fillWidth: true
                                     text: qsTr("If: %1").arg(modelData.conditionSummary || qsTr("No extra conditions"))
+                                    textFormat: Text.PlainText
                                     color: ThemeModule.Theme.textSecondary
                                     font.family: ThemeModule.Theme.fontFamily
                                     font.pixelSize: 12
@@ -1003,6 +1009,7 @@ Item {
                                     Label {
                                         Layout.fillWidth: true
                                         text: modelData.ruleName + " · " + root.triggerLabel(modelData.triggerType)
+                                        textFormat: Text.PlainText
                                         color: ThemeModule.Theme.textPrimary
                                         font.family: ThemeModule.Theme.fontFamily
                                         font.weight: Font.DemiBold
@@ -1042,6 +1049,7 @@ Item {
                                     Layout.fillWidth: true
                                     visible: String(modelData.errorMessage || "").length > 0
                                     text: modelData.errorMessage
+                                    textFormat: Text.PlainText
                                     color: ThemeModule.Theme.error
                                     font.family: ThemeModule.Theme.fontFamily
                                     font.pixelSize: 12

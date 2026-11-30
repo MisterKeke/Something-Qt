@@ -454,7 +454,8 @@ int main(int argc, char *argv[])
     });
     QObject::connect(&app, &QGuiApplication::commitDataRequest,
                      &backgroundController,
-                     [&backgroundController](QSessionManager &) {
+                     [&controller, &backgroundController](QSessionManager &) {
+        controller.beginSystemShutdown();
         backgroundController.beginSystemShutdown();
     });
 

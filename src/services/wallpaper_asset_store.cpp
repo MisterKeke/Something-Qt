@@ -1,4 +1,5 @@
 #include "wallpaper_asset_store.h"
+#include "managed_asset_path.h"
 
 #include <QDir>
 #include <QFile>
@@ -102,12 +103,15 @@ domain::AppError WallpaperAssetStore::stageImport(
     }
 
     const QString directoryPath = wallpaperDirectory(profileDirectory);
-    if (!QDir().mkpath(directoryPath)) {
+    if (!managedassets::ensureManagedAssetDirectory(
+            profileDirectory, QStringLiteral("assets/wallpapers"))) {
         return domain::AppError(domain::ErrorCategory::Storage);
     }
     const QString id = QUuid::createUuid().toString(QUuid::Id128).toLower();
     const QString stagingFilename = QStringLiteral(".wallpaper-upload-%1.tmp").arg(id);
     const QString stagingPath = QDir(directoryPath).filePath(stagingFilename);
+    if (!managedassets::managedAssetPath(profileDirectory, stagingPath))
+        return domain::AppError(domain::ErrorCategory::Storage);
     QFile stagedFile(stagingPath);
     if (!stagedFile.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
         return domain::AppError(domain::ErrorCategory::Storage);
@@ -119,13 +123,15 @@ domain::AppError WallpaperAssetStore::stageImport(
     while (!source.atEnd()) {
         if (cancellation.isCancellationRequested()) {
             stagedFile.close();
-            QFile::remove(stagingPath);
+            if (managedassets::managedAssetPath(profileDirectory, stagingPath))
+                QFile::remove(stagingPath);
             return domain::AppError::cancelled();
         }
         const qint64 read = source.read(buffer.data(), buffer.size());
         if (read < 0) {
             stagedFile.close();
-            QFile::remove(stagingPath);
+            if (managedassets::managedAssetPath(profileDirectory, stagingPath))
+                QFile::remove(stagingPath);
             return domain::AppError(domain::ErrorCategory::Storage);
         }
         if (read == 0) break;
@@ -133,7 +139,8 @@ domain::AppError WallpaperAssetStore::stageImport(
         if (copied > maximumWallpaperBytes
             || stagedFile.write(buffer.constData(), read) != read) {
             stagedFile.close();
-            QFile::remove(stagingPath);
+            if (managedassets::managedAssetPath(profileDirectory, stagingPath))
+                QFile::remove(stagingPath);
             return domain::AppError(copied > maximumWallpaperBytes
                 ? domain::ErrorCategory::Validation : domain::ErrorCategory::Storage);
         }
@@ -141,15 +148,19 @@ domain::AppError WallpaperAssetStore::stageImport(
     const bool flushed = stagedFile.flush();
     stagedFile.close();
     if (!flushed) {
-        QFile::remove(stagingPath);
+        if (managedassets::managedAssetPath(profileDirectory, stagingPath))
+            QFile::remove(stagingPath);
         return domain::AppError(domain::ErrorCategory::Storage);
     }
     if (copied <= 0 || cancellation.isCancellationRequested()) {
-        QFile::remove(stagingPath);
+        if (managedassets::managedAssetPath(profileDirectory, stagingPath))
+            QFile::remove(stagingPath);
         return cancellation.isCancellationRequested()
             ? domain::AppError::cancelled()
             : domain::AppError(domain::ErrorCategory::Validation);
     }
+    if (!managedassets::managedAssetPath(profileDirectory, stagingPath))
+        return domain::AppError(domain::ErrorCategory::Storage);
 
     result->id = id;
     result->displayName = cleanDisplayName(sourcePath);
@@ -170,7 +181,11 @@ bool WallpaperAssetStore::installStaged(const QString &profileDirectory,
     const QString directoryPath = wallpaperDirectory(profileDirectory);
     const QString sourcePath = QDir(directoryPath).filePath(wallpaper.stagingFilename);
     const QString destinationPath = QDir(directoryPath).filePath(wallpaper.asset.filename);
-    return QFileInfo::exists(sourcePath) && !QFileInfo::exists(destinationPath)
+    return managedassets::ensureManagedAssetDirectory(
+               profileDirectory, QStringLiteral("assets/wallpapers"))
+        && managedassets::managedAssetPath(profileDirectory, sourcePath)
+        && managedassets::managedAssetPath(profileDirectory, destinationPath)
+        && QFileInfo::exists(sourcePath) && !QFileInfo::exists(destinationPath)
         && QFile::rename(sourcePath, destinationPath);
 }
 
@@ -178,8 +193,9 @@ void WallpaperAssetStore::discardStaged(const QString &profileDirectory,
                                         const StagedWallpaper &wallpaper)
 {
     if (!validGeneratedId(wallpaper.id)) return;
-    QFile::remove(QDir(wallpaperDirectory(profileDirectory)).filePath(
-        QStringLiteral(".wallpaper-upload-%1.tmp").arg(wallpaper.id)));
+    const QString path = QDir(wallpaperDirectory(profileDirectory)).filePath(
+        QStringLiteral(".wallpaper-upload-%1.tmp").arg(wallpaper.id));
+    if (managedassets::managedAssetPath(profileDirectory, path)) QFile::remove(path);
 }
 
 bool WallpaperAssetStore::stageDeletion(const QString &profileDirectory,
@@ -195,40 +211,53 @@ bool WallpaperAssetStore::stageDeletion(const QString &profileDirectory,
         return false;
     }
     const QString directoryPath = wallpaperDirectory(profileDirectory);
+    if (!managedassets::ensureManagedAssetDirectory(
+            profileDirectory, QStringLiteral("assets/wallpapers"))) return false;
     const QString originalPath = QDir(directoryPath).filePath(wallpaper.asset.filename);
+    if (!managedassets::managedAssetPath(profileDirectory, originalPath)) return false;
     if (!QFileInfo::exists(originalPath)) {
         stagedPath->clear();
         return true;
     }
     const QString stagedFilename = wallpaper.asset.filename + QStringLiteral(".deleting");
     *stagedPath = QDir(directoryPath).filePath(stagedFilename);
-    if (!QFile::rename(originalPath, *stagedPath)) {
+    if (!managedassets::managedAssetPath(profileDirectory, *stagedPath)
+        || !QFile::rename(originalPath, *stagedPath)) {
         stagedPath->clear();
         return false;
     }
     return true;
 }
 
-void WallpaperAssetStore::restoreDeletion(const QString &originalPath,
+void WallpaperAssetStore::restoreDeletion(const QString &profileDirectory,
+                                          const QString &originalPath,
                                           const QString &stagedPath)
 {
-    if (!originalPath.isEmpty() && !stagedPath.isEmpty() && QFileInfo::exists(stagedPath)) {
+    if (!originalPath.isEmpty() && !stagedPath.isEmpty()
+        && managedassets::managedAssetPath(profileDirectory, originalPath)
+        && managedassets::managedAssetPath(profileDirectory, stagedPath)
+        && QFileInfo::exists(stagedPath)) {
         QFile::rename(stagedPath, originalPath);
     }
 }
 
-void WallpaperAssetStore::finishDeletion(const QString &stagedPath)
+void WallpaperAssetStore::finishDeletion(const QString &profileDirectory,
+                                         const QString &stagedPath)
 {
-    if (!stagedPath.isEmpty()) QFile::remove(stagedPath);
+    if (!stagedPath.isEmpty()
+        && managedassets::managedAssetPath(profileDirectory, stagedPath)) QFile::remove(stagedPath);
 }
 
 void WallpaperAssetStore::removeAbandonedStagingFiles(const QString &profileDirectory)
 {
     const QDir directory(wallpaperDirectory(profileDirectory));
-    if (!directory.exists()) return;
+    if (!directory.exists() || !managedassets::managedAssetPath(
+            profileDirectory, directory.absolutePath())) return;
     const QFileInfoList stagedFiles = directory.entryInfoList(
         {QStringLiteral(".wallpaper-upload-*.tmp")}, QDir::Files | QDir::Hidden | QDir::NoSymLinks);
-    for (const QFileInfo &file : stagedFiles) QFile::remove(file.absoluteFilePath());
+    for (const QFileInfo &file : stagedFiles)
+        if (managedassets::managedAssetPath(profileDirectory, file.absoluteFilePath()))
+            QFile::remove(file.absoluteFilePath());
 }
 
 void WallpaperAssetStore::recoverStagedDeletions(
@@ -237,7 +266,8 @@ void WallpaperAssetStore::recoverStagedDeletions(
     static const QRegularExpression filenamePattern(
         QStringLiteral("^[a-f0-9]{32}\\.(jpg|png|webp)\\.deleting$"));
     const QDir directory(wallpaperDirectory(profileDirectory));
-    if (!directory.exists()) return;
+    if (!directory.exists() || !managedassets::managedAssetPath(
+            profileDirectory, directory.absolutePath())) return;
     const QFileInfoList stagedFiles = directory.entryInfoList(
         {QStringLiteral("*.deleting")}, QDir::Files | QDir::Hidden | QDir::NoSymLinks);
     for (const QFileInfo &stagedFile : stagedFiles) {
@@ -246,6 +276,8 @@ void WallpaperAssetStore::recoverStagedDeletions(
         const QString originalFilename = stagedFilename.left(stagedFilename.size()
                                                               - QStringLiteral(".deleting").size());
         const QString originalPath = directory.filePath(originalFilename);
+        if (!managedassets::managedAssetPath(profileDirectory, stagedFile.absoluteFilePath())
+            || !managedassets::managedAssetPath(profileDirectory, originalPath)) continue;
         if (persistedFilenames.contains(originalFilename)) {
             if (!QFileInfo::exists(originalPath)) QFile::rename(stagedFile.absoluteFilePath(), originalPath);
             else QFile::remove(stagedFile.absoluteFilePath());
@@ -261,13 +293,15 @@ void WallpaperAssetStore::removeUnreferencedWallpaperFiles(
     static const QRegularExpression filenamePattern(
         QStringLiteral("^[a-f0-9]{32}\\.(jpg|png|webp)$"));
     const QDir directory(wallpaperDirectory(profileDirectory));
-    if (!directory.exists()) return;
+    if (!directory.exists() || !managedassets::managedAssetPath(
+            profileDirectory, directory.absolutePath())) return;
     const QFileInfoList files = directory.entryInfoList(
         {QStringLiteral("*.jpg"), QStringLiteral("*.png"), QStringLiteral("*.webp")},
         QDir::Files | QDir::NoSymLinks);
     for (const QFileInfo &file : files) {
         if (!filenamePattern.match(file.fileName()).hasMatch()
-            || persistedFilenames.contains(file.fileName())) {
+            || persistedFilenames.contains(file.fileName())
+            || !managedassets::managedAssetPath(profileDirectory, file.absoluteFilePath())) {
             continue;
         }
         QFile::remove(file.absoluteFilePath());

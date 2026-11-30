@@ -43,4 +43,13 @@ if(NOT lexbor_select_match EQUAL -1)
     file(CONFIGURE OUTPUT "${lexbor_select_fixed}" CONTENT "${lexbor_select_contents}" @ONLY)
     set_property(SOURCE "${lexbor_select}" TARGET_DIRECTORY lexbor_static PROPERTY HEADER_FILE_ONLY TRUE)
     target_sources(lexbor_static PRIVATE "${lexbor_select_fixed}")
+    message(STATUS "Lexbor select-element patch applied to the build-tree copy.")
+else()
+    string(FIND "${lexbor_select_contents}" "${lexbor_select_new}" lexbor_select_fixed_match)
+    if(lexbor_select_fixed_match EQUAL -1)
+        message(FATAL_ERROR
+            "Lexbor select_element.c does not match the expected v3.0.0 source or the patched form; "
+            "the compatibility patch was not applied. Verify the selected Lexbor source revision.")
+    endif()
+    message(STATUS "Lexbor select-element fix is already present in the selected source.")
 endif()

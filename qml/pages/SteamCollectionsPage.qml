@@ -566,6 +566,7 @@ Item {
                                     visible: gameArtwork.status !== Image.Ready
                                     text: String(gameCard.game.name || "?").length > 0
                                           ? String(gameCard.game.name).charAt(0).toUpperCase() : "?"
+                                    textFormat: Text.PlainText
                                     color: ThemeModule.Theme.textSecondary
                                     font.pixelSize: 42
                                     font.weight: Font.DemiBold
@@ -585,6 +586,7 @@ Item {
                         Label {
                             width: parent.width
                             text: String(gameCard.game.name || "")
+                            textFormat: Text.PlainText
                             color: ThemeModule.Theme.textPrimary
                             font.family: ThemeModule.Theme.fontFamily
                             font.pixelSize: 15
@@ -621,6 +623,7 @@ Item {
                                     return String(membership.collectionName)
                                         + (membership.status ? " · " + root.statusLabel(membership.status) : "")
                                 }).join("  /  ")
+                                textFormat: Text.PlainText
                                 color: ThemeModule.Theme.textSecondary
                                 font.pixelSize: 11
                                 wrapMode: Text.Wrap
@@ -657,6 +660,7 @@ Item {
                             visible: root.controller.selectedCollectionId > 0
                                      && String(gameCard.game.comment || "").length > 0
                             text: String(gameCard.game.comment || "")
+                            textFormat: Text.PlainText
                             color: ThemeModule.Theme.textSecondary
                             font.pixelSize: 12
                             wrapMode: Text.Wrap

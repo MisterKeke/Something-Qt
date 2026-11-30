@@ -27,6 +27,7 @@ Rectangle {
         anchors.centerIn: parent
         width: Math.min(480, parent.width - 32)
         text: root.displayedMessage
+        textFormat: Text.PlainText
         color: ThemeModule.Theme.textPrimary
         font.family: ThemeModule.Theme.fontFamily
         font.pixelSize: 13

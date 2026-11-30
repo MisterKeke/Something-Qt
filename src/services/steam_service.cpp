@@ -64,7 +64,7 @@ void removeArtworkIfUnowned(const QString &profileDirectory, const QString &file
     if (SteamArtworkStore::stageDeletion(profileDirectory, filename, &stagedPath,
                                          &originalPath)
         && !stagedPath.isEmpty()) {
-        SteamArtworkStore::finishDeletion(stagedPath);
+        SteamArtworkStore::finishDeletion(profileDirectory, stagedPath);
     }
 }
 

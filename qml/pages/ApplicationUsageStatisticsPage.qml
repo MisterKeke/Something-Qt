@@ -265,6 +265,7 @@ Item {
             Layout.fillWidth: true
             visible: root.controller.errorMessage.length > 0
             text: root.controller.errorMessage
+            textFormat: Text.PlainText
             color: ThemeModule.Theme.error
             wrapMode: Text.Wrap
             Accessible.role: Accessible.AlertMessage
@@ -333,6 +334,7 @@ Item {
                                 Label {
                                     Layout.fillWidth: true
                                     text: modelData.name || modelData.executableName || qsTr("Unknown application")
+                                    textFormat: Text.PlainText
                                     color: ThemeModule.Theme.textPrimary
                                     font.weight: Font.DemiBold
                                     elide: Text.ElideRight
@@ -452,7 +454,12 @@ Item {
                         delegate: ColumnLayout {
                             required property var modelData
                             Layout.fillWidth: true
-                            Label { text: modelData.title; color: ThemeModule.Theme.textSecondary; font.pixelSize: 11 }
+                            Label {
+                                text: modelData.title
+                                textFormat: Text.PlainText
+                                color: ThemeModule.Theme.textSecondary
+                                font.pixelSize: 11
+                            }
                             Label {
                                 text: typeof modelData.value === "string"
                                       ? modelData.value : root.controller.formatDuration(Number(modelData.value))

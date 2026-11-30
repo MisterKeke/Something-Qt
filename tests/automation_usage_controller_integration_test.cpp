@@ -1,4 +1,5 @@
 #include "application/application_service_graph.h"
+#include "controllers/application_controller.h"
 #include "controllers/automation_controller.h"
 #include "controllers/application_usage_controller.h"
 #include "platform/desktop_applications_platform.h"
@@ -8,11 +9,15 @@
 #include <QDate>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QScopeGuard>
 #include <QSignalSpy>
+#include <QSqlDatabase>
+#include <QSqlQuery>
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimeZone>
+#include <QWaitCondition>
 
 #include <utility>
 
@@ -49,10 +54,37 @@ public:
     domain::AppError resolveExecutable(const QString &selectedPath,
                                        QString *canonicalPath) const override
     {
+        {
+            QMutexLocker lock(&m_mutex);
+            if (m_blockNextResolve) {
+                m_resolveEntered = true;
+                m_resolveCondition.wakeAll();
+                while (!m_releaseResolve) m_resolveCondition.wait(&m_mutex);
+                m_blockNextResolve = false;
+            }
+        }
         if (!canonicalPath || selectedPath.isEmpty())
             return domain::AppError(domain::ErrorCategory::Validation);
         *canonicalPath = selectedPath;
         return {};
+    }
+    void blockNextResolve()
+    {
+        QMutexLocker lock(&m_mutex);
+        m_blockNextResolve = true;
+        m_resolveEntered = false;
+        m_releaseResolve = false;
+    }
+    bool resolveEntered() const
+    {
+        QMutexLocker lock(&m_mutex);
+        return m_resolveEntered;
+    }
+    void releaseResolve()
+    {
+        QMutexLocker lock(&m_mutex);
+        m_releaseResolve = true;
+        m_resolveCondition.wakeAll();
     }
     QImage extractExecutableIcon(const QString &canonicalPath,
         const application::CancellationToken &cancellation) const override
@@ -77,7 +109,11 @@ public:
 
 private:
     mutable QMutex m_mutex;
+    mutable QWaitCondition m_resolveCondition;
     mutable QStringList m_launchedPaths;
+    mutable bool m_blockNextResolve{false};
+    mutable bool m_resolveEntered{false};
+    mutable bool m_releaseResolve{false};
 };
 
 domain::AutomationRule urlRule(QString id, QString trigger, QString url,
@@ -149,6 +185,11 @@ private slots:
     void globalTaskRuleCanLaunchAFakeSavedApplication();
     void foregroundTransitionsRunOnlyOnEntry();
     void usageShutdownFlushPersistsTheActiveSession();
+    void usageHistoryDeletionWaitsForBufferedCheckpoints();
+    void usagePreferencesRetryAdmissionAndPersistNewestIntent();
+    void shutdownRetriesAnUnsavedTrackingPause();
+    void shutdownWarningAcknowledgement_data();
+    void shutdownWarningAcknowledgement();
     void usageStatisticsRequestsKeepOverviewAndDetailIndependent();
 };
 
@@ -421,6 +462,7 @@ void AutomationUsageControllerIntegrationTest::globalTaskRuleCanLaunchAFakeSaved
 {
     QTemporaryDir temporary;
     QVERIFY(temporary.isValid());
+    FakeDesktopApplicationsPlatform desktopPlatform;
     application::ApplicationServiceGraph graph(QStringLiteral("global-task-rule-integration"),
                                                temporary.path());
     graph.start();
@@ -442,8 +484,8 @@ void AutomationUsageControllerIntegrationTest::globalTaskRuleCanLaunchAFakeSaved
     const qint64 applicationId = applicationValues.value(QStringLiteral("applicationId")).toLongLong();
     QVERIFY(applicationId > 0);
 
-    FakeDesktopApplicationsPlatform desktopPlatform;
     controllers::AutomationController controller(&graph, nullptr, nullptr, &desktopPlatform, nullptr);
+    const auto releaseResolver = qScopeGuard([&desktopPlatform] { desktopPlatform.releaseResolve(); });
     QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
     QSignalSpy saved(&controller, &controllers::AutomationController::ruleSaved);
     QSignalSpy execution(&controller, &controllers::AutomationController::executionChanged);
@@ -493,9 +535,45 @@ void AutomationUsageControllerIntegrationTest::globalTaskRuleCanLaunchAFakeSaved
     controller.setRuleEnabled(ruleId, true);
     QTRY_VERIFY_WITH_TIMEOUT(controller.rules().constFirst().toMap()
                                   .value(QStringLiteral("enabled")).toBool(), 5000);
+    desktopPlatform.blockNextResolve();
     controller.onTaskCompletionCommitted(QStringLiteral("41:revision:3"), task, false, true);
-    QTRY_COMPARE_WITH_TIMEOUT(execution.count(), 2, 5000);
-    QCOMPARE(execution.constLast().at(1).toString(), QStringLiteral("succeeded"));
+    QTRY_VERIFY_WITH_TIMEOUT(desktopPlatform.resolveEntered(), 5000);
+    controller.setPaused(true);
+    QTRY_VERIFY_WITH_TIMEOUT(controller.paused(), 5000);
+    desktopPlatform.releaseResolve();
+    QTRY_VERIFY_WITH_TIMEOUT(!execution.isEmpty()
+        && execution.constLast().at(1).toString() == QStringLiteral("canceled"), 5000);
+    QVERIFY(desktopPlatform.launchedPaths().isEmpty());
+
+    controller.setPaused(false);
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.paused(), 5000);
+    desktopPlatform.blockNextResolve();
+    controller.onTaskCompletionCommitted(QStringLiteral("41:revision:4"), task, false, true);
+    QTRY_VERIFY_WITH_TIMEOUT(desktopPlatform.resolveEntered(), 5000);
+    const qsizetype previousOutcomes = execution.size();
+    const auto revisionBeforeReload = controller.rules().constFirst().toMap()
+        .value(QStringLiteral("revision")).toLongLong();
+    QVERIFY(waitForStorage(graph, [](storage::StorageRepositories &repositories,
+                                    const std::function<bool()> &) {
+        const auto rules = repositories.automations.rules();
+        if (!rules.succeeded() || rules.value.size() != 1)
+            return storage::StorageReply{{}, {}, domain::AppError(domain::ErrorCategory::Storage)};
+        auto updatedRule = rules.value.constFirst();
+        updatedRule.description = QStringLiteral("Changed through storage before rule reload.");
+        const auto saved = repositories.automations.saveRule(updatedRule, updatedRule.revision);
+        return storage::StorageReply{{}, {}, saved.error};
+    }, nullptr));
+    controller.reload();
+    QTRY_COMPARE_WITH_TIMEOUT(controller.rules().constFirst().toMap()
+        .value(QStringLiteral("revision")).toLongLong(), revisionBeforeReload + 1, 5000);
+    desktopPlatform.releaseResolve();
+    QTRY_VERIFY_WITH_TIMEOUT(execution.size() > previousOutcomes
+        && execution.constLast().at(1).toString() == QStringLiteral("canceled"), 5000);
+    QVERIFY(desktopPlatform.launchedPaths().isEmpty());
+
+    controller.onTaskCompletionCommitted(QStringLiteral("41:revision:5"), task, false, true);
+    QTRY_VERIFY_WITH_TIMEOUT(!execution.isEmpty()
+        && execution.constLast().at(1).toString() == QStringLiteral("succeeded"), 5000);
     QCOMPARE(desktopPlatform.launchedPaths(), QStringList{QStringLiteral("C:/Fake/Discord.exe")});
 
     controller.loadHistory();
@@ -571,6 +649,282 @@ void AutomationUsageControllerIntegrationTest::usageShutdownFlushPersistsTheActi
 
     graph.shutdown();
     QTRY_VERIFY_WITH_TIMEOUT(graph.isShutdownComplete(), 5000);
+}
+
+void AutomationUsageControllerIntegrationTest::usageHistoryDeletionWaitsForBufferedCheckpoints()
+{
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    application::ApplicationServiceGraph graph(QStringLiteral("usage-delete-order"),
+                                               temporary.path());
+    graph.start();
+    QTRY_VERIFY_WITH_TIMEOUT(
+        graph.lifecycle().state() == application::ApplicationLifecycle::State::Running, 5000);
+    FakeUsagePlatform platform;
+    services::ApplicationUsageService usage(&graph, &platform);
+    QTRY_VERIFY_WITH_TIMEOUT(usage.ready() && usage.trackingActive(), 5000);
+    const QString applicationId = QStringLiteral("path:c:/apps/delete-order.exe");
+    const auto publish = [&platform, &applicationId](const QString &processId) {
+        platform.publish({{applicationId, QStringLiteral("C:/Apps/delete-order.exe"),
+            QStringLiteral("delete-order.exe"), QStringLiteral("Delete Order"),
+            processId, QStringLiteral("ForegroundWindowed")}});
+    };
+    publish(QStringLiteral("process-before-delete"));
+    QTRY_COMPARE_WITH_TIMEOUT(usage.liveApplications().size(), 1, 5000);
+    QTest::qWait(40);
+
+    QMutex mutex;
+    QWaitCondition condition;
+    bool entered = false;
+    bool release = false;
+    const auto blocker = graph.beginOperation(QStringLiteral("hold usage deletion ordering"));
+    QVERIFY(blocker.isValid());
+    QVERIFY(graph.submitStorage(blocker,
+        [&mutex, &condition, &entered, &release](storage::StorageRepositories &,
+                                                const std::function<bool()> &) {
+            QMutexLocker lock(&mutex);
+            entered = true;
+            condition.wakeAll();
+            while (!release) condition.wait(&mutex);
+            return storage::StorageReply{};
+        }));
+    {
+        QMutexLocker lock(&mutex);
+        if (!entered) QVERIFY(condition.wait(&mutex, 5000));
+        QVERIFY(entered);
+    }
+    usage.deleteHistory(applicationId);
+    QVERIFY(usage.liveApplications().isEmpty());
+    {
+        QMutexLocker lock(&mutex);
+        release = true;
+        condition.wakeAll();
+    }
+
+    const auto historyForApplication = [&graph, &applicationId](QVariantMap *detail) {
+        return waitForStorage(graph,
+            [&applicationId](storage::StorageRepositories &repositories,
+                             const std::function<bool()> &cancelled) {
+                if (cancelled()) return storage::StorageReply{{}, {}, domain::AppError::cancelled()};
+                QString diagnostic;
+                const QVariantMap result = repositories.applicationUsage.queryApplication(
+                    applicationId, QStringLiteral("0001-01-01"), QStringLiteral("9999-12-31"),
+                    {}, {}, &diagnostic);
+                if (!diagnostic.isEmpty())
+                    return storage::StorageReply{{}, {}, domain::AppError(domain::ErrorCategory::Storage)};
+                storage::StorageReply reply;
+                reply.values.insert(QStringLiteral("detail"), result);
+                return reply;
+            }, detail);
+    };
+    QVariantMap detail;
+    QTRY_VERIFY_WITH_TIMEOUT(historyForApplication(&detail)
+        && detail.value(QStringLiteral("sessionCount")).toInt() == 0, 8000);
+
+    QVERIFY(usage.trackingEnabled() && usage.trackingActive());
+    publish(QStringLiteral("process-after-delete"));
+    QTRY_COMPARE_WITH_TIMEOUT(usage.liveApplications().size(), 1, 5000);
+    QTest::qWait(40);
+    QSignalSpy flushed(&usage, &services::ApplicationUsageService::shutdownFlushFinished);
+    usage.prepareShutdown();
+    QTRY_COMPARE_WITH_TIMEOUT(flushed.count(), 1, 5000);
+    QVERIFY(flushed.constFirst().at(0).toBool());
+    QVERIFY(historyForApplication(&detail));
+    QCOMPARE(detail.value(QStringLiteral("sessionCount")).toInt(), 1);
+    graph.shutdown();
+    QTRY_VERIFY_WITH_TIMEOUT(graph.isShutdownComplete(), 5000);
+}
+
+void AutomationUsageControllerIntegrationTest::usagePreferencesRetryAdmissionAndPersistNewestIntent()
+{
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    application::ApplicationServiceGraph graph(QStringLiteral("usage-preference-retry"),
+                                               temporary.path());
+    graph.start();
+    QTRY_VERIFY_WITH_TIMEOUT(
+        graph.lifecycle().state() == application::ApplicationLifecycle::State::Running, 5000);
+
+    FakeUsagePlatform platform;
+    services::ApplicationUsageService usage(&graph, &platform);
+    QTRY_VERIFY_WITH_TIMEOUT(usage.ready() && usage.trackingActive(), 5000);
+
+    QMutex mutex;
+    QWaitCondition condition;
+    bool entered = false;
+    bool release = false;
+    const auto blockingOperation = graph.beginOperation(QStringLiteral("fill usage preference queue"));
+    QVERIFY(blockingOperation.isValid());
+    QVERIFY(graph.submitStorage(blockingOperation,
+        [&mutex, &condition, &entered, &release](storage::StorageRepositories &,
+                                                const std::function<bool()> &) {
+            QMutexLocker lock(&mutex);
+            entered = true;
+            condition.wakeAll();
+            while (!release) condition.wait(&mutex);
+            return storage::StorageReply{};
+        }));
+    {
+        QMutexLocker lock(&mutex);
+        if (!entered) QVERIFY(condition.wait(&mutex, 5000));
+        QVERIFY(entered);
+    }
+
+    for (int index = 1; index < storage::StorageWorker::maximumPendingOperations(); ++index) {
+        const auto operation = graph.beginOperation(QStringLiteral("fill storage queue"));
+        QVERIFY(operation.isValid());
+        QVERIFY(graph.submitStorage(operation,
+            [](storage::StorageRepositories &, const std::function<bool()> &) {
+                return storage::StorageReply{};
+            }));
+    }
+    usage.setTrackingEnabled(false);
+    QVERIFY(!usage.trackingEnabled());
+    QVERIFY(!usage.trackingActive());
+    QVERIFY(usage.trackingStatus().contains(QStringLiteral("not yet confirmed")));
+    {
+        QMutexLocker lock(&mutex);
+        release = true;
+        condition.wakeAll();
+    }
+    QTRY_VERIFY_WITH_TIMEOUT(usage.trackingStatus() == QStringLiteral("Tracking is paused."), 8000);
+
+    const auto storeEnabled = [&graph](bool expected) {
+        QVariantMap values;
+        const bool queried = waitForStorage(graph,
+            [expected](storage::StorageRepositories &repositories,
+                       const std::function<bool()> &cancelled) {
+                if (cancelled()) return storage::StorageReply{{}, {}, domain::AppError::cancelled()};
+                bool enabled = true;
+                int retention = 0;
+                QVector<storage::ApplicationUsageExclusion> exclusions;
+                QString diagnostic;
+                if (!repositories.applicationUsage.loadConfiguration(
+                        &enabled, &retention, &exclusions, &diagnostic))
+                    return storage::StorageReply{{}, {}, domain::AppError(domain::ErrorCategory::Storage)};
+                storage::StorageReply reply;
+                reply.values.insert(QStringLiteral("enabled"), enabled);
+                return reply;
+            }, &values);
+        return queried && values.value(QStringLiteral("enabled")).toBool() == expected;
+    };
+    QVERIFY(storeEnabled(false));
+
+    usage.setTrackingEnabled(true);
+    QTRY_VERIFY_WITH_TIMEOUT(storeEnabled(true), 5000);
+    QVERIFY(usage.trackingEnabled());
+    usage.setTrackingEnabled(false);
+    QTRY_VERIFY_WITH_TIMEOUT(usage.trackingStatus() == QStringLiteral("Tracking is paused."), 5000);
+    QVERIFY(storeEnabled(false));
+
+    QSignalSpy firstFlush(&usage, &services::ApplicationUsageService::shutdownFlushFinished);
+    usage.prepareShutdown();
+    QTRY_COMPARE_WITH_TIMEOUT(firstFlush.count(), 1, 5000);
+    QVERIFY(firstFlush.constFirst().at(0).toBool());
+
+    FakeUsagePlatform restartedPlatform;
+    services::ApplicationUsageService restarted(&graph, &restartedPlatform);
+    QTRY_VERIFY_WITH_TIMEOUT(restarted.ready(), 5000);
+    QVERIFY(!restarted.trackingEnabled());
+    QVERIFY(!restartedPlatform.active);
+    QSignalSpy restartedFlush(&restarted,
+        &services::ApplicationUsageService::shutdownFlushFinished);
+    restarted.prepareShutdown();
+    QTRY_COMPARE_WITH_TIMEOUT(restartedFlush.count(), 1, 5000);
+    graph.shutdown();
+    QTRY_VERIFY_WITH_TIMEOUT(graph.isShutdownComplete(), 5000);
+}
+
+void AutomationUsageControllerIntegrationTest::shutdownRetriesAnUnsavedTrackingPause()
+{
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    application::ApplicationServiceGraph graph(QStringLiteral("usage-shutdown-preference"),
+                                               temporary.path());
+    graph.start();
+    QTRY_VERIFY_WITH_TIMEOUT(
+        graph.lifecycle().state() == application::ApplicationLifecycle::State::Running, 5000);
+    FakeUsagePlatform platform;
+    services::ApplicationUsageService usage(&graph, &platform);
+    QTRY_VERIFY_WITH_TIMEOUT(usage.ready() && usage.trackingActive(), 5000);
+
+    const QString connectionName = QStringLiteral("usage-shutdown-preference-fixture");
+    const auto removeConnection = qScopeGuard([&] { QSqlDatabase::removeDatabase(connectionName); });
+    auto database = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connectionName);
+    database.setDatabaseName(graph.profileDirectory() + QStringLiteral("/something.sqlite"));
+    QVERIFY(database.open());
+    QSqlQuery fixture(database);
+    QVERIFY(fixture.exec(QStringLiteral(
+        "CREATE TRIGGER reject_pause BEFORE INSERT ON usage_tracking_settings "
+        "WHEN NEW.key='enabled' AND NEW.value='0' BEGIN SELECT RAISE(ABORT,'fixture'); END")));
+    fixture.finish();
+
+    QSignalSpy finished(&graph, &application::ApplicationServiceGraph::storageOperationFinished);
+    usage.setTrackingEnabled(false);
+    QVERIFY(!usage.trackingActive());
+    if (finished.isEmpty()) QVERIFY(finished.wait(5000));
+    QCOMPARE(finished.constLast().at(2).value<domain::AppError>().category(),
+             domain::ErrorCategory::Storage);
+    QVERIFY(usage.trackingStatus().contains(QStringLiteral("not yet confirmed")));
+    QVERIFY(fixture.exec(QStringLiteral("DROP TRIGGER reject_pause")));
+    fixture.finish();
+
+    // Shutdown runs before the preference retry timer gets another turn.
+    QSignalSpy flushed(&usage, &services::ApplicationUsageService::shutdownFlushFinished);
+    usage.prepareShutdown();
+    QTRY_COMPARE_WITH_TIMEOUT(flushed.count(), 1, 5000);
+    QVERIFY(flushed.constFirst().at(0).toBool());
+    QVERIFY(fixture.exec(QStringLiteral(
+        "SELECT value FROM usage_tracking_settings WHERE key='enabled'")));
+    QVERIFY(fixture.next());
+    QCOMPARE(fixture.value(0).toString(), QStringLiteral("0"));
+    fixture.finish();
+    database.close();
+    graph.shutdown();
+    QTRY_VERIFY_WITH_TIMEOUT(graph.isShutdownComplete(), 5000);
+}
+
+void AutomationUsageControllerIntegrationTest::shutdownWarningAcknowledgement_data()
+{
+    QTest::addColumn<bool>("saveSucceeded");
+    QTest::addColumn<bool>("systemShutdown");
+    QTest::newRow("ordinary-success") << true << false;
+    QTest::newRow("interactive-failure") << false << false;
+    QTest::newRow("system-shutdown-failure") << false << true;
+}
+
+void AutomationUsageControllerIntegrationTest::shutdownWarningAcknowledgement()
+{
+    QFETCH(bool, saveSucceeded);
+    QFETCH(bool, systemShutdown);
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    application::ApplicationServiceGraph graph(QStringLiteral("shutdown-warning"), temporary.path());
+    controllers::ApplicationController controller(&graph);
+    graph.start();
+    QTRY_VERIFY_WITH_TIMEOUT(
+        graph.lifecycle().state() == application::ApplicationLifecycle::State::Running, 5000);
+
+    QSignalSpy warning(&controller, &controllers::ApplicationController::shutdownWarningRequested);
+    QSignalSpy finished(&controller, &controllers::ApplicationController::shutdownFinished);
+    if (systemShutdown) controller.beginSystemShutdown();
+    controller.requestShutdown();
+    controller.reportShutdownPreparationResult(true, {});
+    const QString diagnostic = QStringLiteral("The usage tracking pause could not be saved.");
+    controller.reportShutdownPreparationResult(saveSucceeded, diagnostic);
+    QTRY_VERIFY_WITH_TIMEOUT(graph.isShutdownComplete(), 5000);
+    if (saveSucceeded || systemShutdown) {
+        QCOMPARE(warning.count(), 0);
+        QCOMPARE(finished.count(), 1);
+        return;
+    }
+
+    QCOMPARE(warning.count(), 1);
+    QCOMPARE(finished.count(), 0);
+    QCOMPARE(controller.shutdownErrorMessage(), diagnostic);
+    controller.acknowledgeShutdownWarning();
+    controller.acknowledgeShutdownWarning();
+    QCOMPARE(finished.count(), 1);
 }
 
 void AutomationUsageControllerIntegrationTest::usageStatisticsRequestsKeepOverviewAndDetailIndependent()

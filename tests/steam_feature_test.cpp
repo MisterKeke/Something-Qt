@@ -1362,7 +1362,7 @@ void SteamFeatureTest::artworkStoreStagesBoundedContentAndImageProviderLoadsById
     provider.invalidate(staged.asset.filename);
     QVERIFY(services::SteamArtworkStore::stageDeletion(
         profile.path(), staged.asset.filename, &staged.stagingFilename));
-    services::SteamArtworkStore::finishDeletion(staged.stagingFilename);
+    services::SteamArtworkStore::finishDeletion(profile.path(), staged.stagingFilename);
     QVERIFY(services::SteamArtworkStore::imageSource(profile.path(), staged.asset.filename).isEmpty());
 }
 

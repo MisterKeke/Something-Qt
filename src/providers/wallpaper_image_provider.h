@@ -16,6 +16,7 @@ public:
     void invalidate(const QString &id);
 
 private:
+    QString m_profileDirectory;
     QString m_directory;
     QCache<QString, QImage> m_cache;
     QMutex m_cacheMutex;

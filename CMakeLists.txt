@@ -41,8 +41,8 @@ set(LEXBOR_BUILD_WASM OFF CACHE BOOL "" FORCE)
 set(LEXBOR_INSTALL_HEADERS OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(lexbor
     GIT_REPOSITORY https://github.com/lexbor/lexbor.git
-    GIT_TAG v3.0.0
-    GIT_SHALLOW TRUE
+    # Immutable commit for the upstream v3.0.0 release.
+    GIT_TAG 2ae88a1c6b5261830eff73ee12bb3cdf805f3cfe
 )
 FetchContent_MakeAvailable(lexbor)
 include(tools/lexbor-select-fix.cmake)

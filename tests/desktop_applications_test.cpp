@@ -79,6 +79,7 @@ private slots:
     void runningWindowModelPreservesIdentityAndUpdatesState();
     void fakeAdaptersRejectMissingPathsAndVanishedWindowsWithoutLaunching();
     void customIconsAreValidatedStagedAndSafelyRemoved();
+    void customIconStoreRejectsRedirectedManagedDirectory();
 };
 
 static QVariantMap appRow(qint64 id, QString name, QString path, QString icon = {})
@@ -180,6 +181,7 @@ void DesktopApplicationsTest::customIconsAreValidatedStagedAndSafelyRemoved()
     QTemporaryDir temporary;
     QVERIFY(temporary.isValid());
     const QString profile = QDir(temporary.path()).filePath(QStringLiteral("profile"));
+    QVERIFY(QDir().mkpath(profile));
     const QString sourcePath = QDir(temporary.path()).filePath(QStringLiteral("selected-icon.png"));
     QImage source(24, 24, QImage::Format_ARGB32_Premultiplied);
     source.fill(Qt::magenta);
@@ -218,6 +220,29 @@ void DesktopApplicationsTest::customIconsAreValidatedStagedAndSafelyRemoved()
     QVERIFY(services::DesktopAppIconStore::stageDeletion(profile, staged.asset.filename, &deletion));
     services::DesktopAppIconStore::finishDeletion(profile, deletion);
     QVERIFY(!QFileInfo::exists(installed));
+}
+
+void DesktopApplicationsTest::customIconStoreRejectsRedirectedManagedDirectory()
+{
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    const QString profile = temporary.filePath(QStringLiteral("profile"));
+    const QString outside = temporary.filePath(QStringLiteral("outside"));
+    QVERIFY(QDir().mkpath(profile));
+    QVERIFY(QDir().mkpath(outside));
+    const QString redirectedAssets = QDir(profile).filePath(QStringLiteral("assets"));
+    if (!QFile::link(outside, redirectedAssets))
+        QSKIP("The current platform did not allow creating a directory link fixture.");
+
+    const QString sourcePath = temporary.filePath(QStringLiteral("selected-icon.png"));
+    QImage source(24, 24, QImage::Format_ARGB32_Premultiplied);
+    source.fill(Qt::magenta);
+    QVERIFY(source.save(sourcePath, "PNG"));
+    services::StagedDesktopAppIcon staged;
+    const application::CancellationToken cancellation;
+    QVERIFY(services::DesktopAppIconStore::stageImport(
+        sourcePath, profile, cancellation, &staged).isError());
+    QVERIFY(QDir(outside).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty());
 }
 
 QTEST_GUILESS_MAIN(DesktopApplicationsTest)

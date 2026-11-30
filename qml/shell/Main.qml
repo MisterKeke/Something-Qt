@@ -109,6 +109,53 @@ ApplicationWindow {
         onNavigateRequested: function(routeId) { window.navigateTo(routeId) }
     }
 
+    ApplicationWindow {
+        id: shutdownWarning
+        transientParent: null
+        flags: Qt.Dialog
+        modality: Qt.ApplicationModal
+        visible: false
+        width: 460
+        height: Math.max(170, shutdownWarningContent.implicitHeight + 40)
+        title: qsTr("Something could not save all changes")
+        palette: window.palette
+        color: ThemeModule.Theme.windowBackground
+        onClosing: appController.acknowledgeShutdownWarning()
+
+        ColumnLayout {
+            id: shutdownWarningContent
+            anchors.fill: parent
+            anchors.margins: 20
+            spacing: 16
+
+            Label {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                text: appController.shutdownErrorMessage
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                Accessible.role: Accessible.AlertMessage
+            }
+
+            Shared.AppButton {
+                id: exitAfterWarningButton
+                Layout.alignment: Qt.AlignRight
+                text: qsTr("Close Something")
+                onClicked: shutdownWarning.close()
+            }
+        }
+
+        Connections {
+            target: appController
+            function onShutdownWarningRequested() {
+                shutdownWarning.show()
+                shutdownWarning.raise()
+                shutdownWarning.requestActivate()
+                exitAfterWarningButton.forceActiveFocus()
+            }
+        }
+    }
+
     Dialogs.UniversalSearchDialog {
         id: universalSearchDialog
         controller: universalSearchController
@@ -659,6 +706,7 @@ ApplicationWindow {
                     Label {
                         Layout.fillWidth: true
                         text: modelData.applicationName || qsTr("Application")
+                        textFormat: Text.PlainText
                         color: ThemeModule.Theme.textPrimary
                         font.weight: Font.DemiBold
                         wrapMode: Text.Wrap
@@ -666,6 +714,7 @@ ApplicationWindow {
                     Label {
                         Layout.fillWidth: true
                         text: modelData.message
+                        textFormat: Text.PlainText
                         color: ThemeModule.Theme.textSecondary
                         wrapMode: Text.Wrap
                     }

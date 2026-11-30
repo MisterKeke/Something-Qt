@@ -207,6 +207,7 @@ Item {
             Layout.fillWidth: true
             visible: root.controller.notification.length > 0
             text: root.controller.notification
+            textFormat: Text.PlainText
             color: ThemeModule.Theme.warning
             wrapMode: Text.Wrap
             Accessible.name: text

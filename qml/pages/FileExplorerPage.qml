@@ -144,7 +144,7 @@ Item {
                                             enabled: !root.controller.loading
                                             Accessible.name: qsTr("Open folder %1").arg(modelData.label)
                                             onClicked: root.controller.navigateToPath(modelData.relativePath)
-                                            contentItem: Text { text: parent.text; color: parent.enabled ? ThemeModule.Theme.textPrimary : ThemeModule.Theme.textDisabled; font.family: ThemeModule.Theme.fontFamily; font.pixelSize: 12; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight }
+                                            contentItem: Text { text: parent.text; textFormat: Text.PlainText; color: parent.enabled ? ThemeModule.Theme.textPrimary : ThemeModule.Theme.textDisabled; font.family: ThemeModule.Theme.fontFamily; font.pixelSize: 12; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight }
                                             background: Rectangle {
                                                 radius: ThemeModule.Theme.controlRadius
                                                 color: parent.down ? ThemeModule.Theme.shadowBorder
@@ -232,7 +232,7 @@ Item {
                             contentItem: RowLayout {
                                 spacing: 9
                                 Label { text: "▣"; color: parent.parent.enabled ? ThemeModule.Theme.focusHighlight : ThemeModule.Theme.textDisabled; font.family: ThemeModule.Theme.fontFamily; font.pixelSize: 20 }
-                                Label { Layout.fillWidth: true; text: modelData.label; color: parent.parent.enabled ? ThemeModule.Theme.textPrimary : ThemeModule.Theme.textDisabled; font.family: ThemeModule.Theme.fontFamily; font.pixelSize: 12; elide: Text.ElideRight }
+                                Label { Layout.fillWidth: true; text: modelData.label; textFormat: Text.PlainText; color: parent.parent.enabled ? ThemeModule.Theme.textPrimary : ThemeModule.Theme.textDisabled; font.family: ThemeModule.Theme.fontFamily; font.pixelSize: 12; elide: Text.ElideRight }
                             }
                             background: Rectangle {
                                 radius: ThemeModule.Theme.controlRadius
@@ -365,7 +365,7 @@ Item {
                                             source: entryType === "link" ? "qrc:/something/assets/icons/link.svg" : directory ? "qrc:/something/assets/icons/folder.svg" : "qrc:/something/assets/icons/file.svg"
                                             sourceSize: Qt.size(28, 28)
                                         }
-                                        Label { Layout.fillWidth: true; text: name; color: canNavigate || canOpen ? ThemeModule.Theme.textPrimary : ThemeModule.Theme.textSecondary; elide: Text.ElideMiddle; font.pixelSize: 13 }
+                                        Label { Layout.fillWidth: true; text: name; textFormat: Text.PlainText; color: canNavigate || canOpen ? ThemeModule.Theme.textPrimary : ThemeModule.Theme.textSecondary; elide: Text.ElideMiddle; font.pixelSize: 13 }
                                     }
                                     Label { visible: root.showType; Layout.preferredWidth: 100; text: entryType === "link" ? qsTr("Link") : directory ? qsTr("Folder") : qsTr("File"); color: ThemeModule.Theme.textSecondary; font.pixelSize: 12; elide: Text.ElideRight }
                                     Label { visible: root.showModified; Layout.preferredWidth: 160; text: root.formatModified(modified); color: ThemeModule.Theme.textSecondary; font.pixelSize: 11; elide: Text.ElideRight }
@@ -383,6 +383,7 @@ Item {
                         Label {
                             Layout.fillWidth: true
                             text: root.controller.entries.selectedName.length > 0 ? root.controller.entries.selectedName : qsTr("Double-click a folder or file to open it")
+                            textFormat: Text.PlainText
                             color: ThemeModule.Theme.textSecondary
                             font.pixelSize: 11
                             elide: Text.ElideMiddle
@@ -405,6 +406,7 @@ Item {
             Layout.fillWidth: true
             visible: root.controller.errorMessage.length > 0 || root.controller.notification.length > 0
             text: root.controller.errorMessage.length > 0 ? root.controller.errorMessage : root.controller.notification
+            textFormat: Text.PlainText
             color: root.controller.errorMessage.length > 0 ? ThemeModule.Theme.error : ThemeModule.Theme.success
             wrapMode: Text.Wrap
             font.pixelSize: 12

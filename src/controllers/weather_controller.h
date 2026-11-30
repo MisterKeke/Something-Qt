@@ -153,6 +153,7 @@ private:
     void cancelCityOperations();
     void cancelComparisonCityOperations(const QString &identity);
     void cancelComparisonOperations();
+    quint64 nextComparisonGeneration() noexcept;
     void beginPrimaryLoad();
     void beginComparisonLoad();
     void beginPrimaryForecast(double latitude, double longitude,
@@ -182,6 +183,7 @@ private:
     QHash<quint64, Pending> m_pending;
     QHash<quint64, domain::WeatherForecast> m_stagedPrimary;
     QHash<QString, quint64> m_comparisonGenerations;
+    quint64 m_nextComparisonGeneration{1};
     QVariantMap m_primaryCurrent;
     QVariantMap m_primaryToday;
     QVariantMap m_primarySolar;

@@ -25,6 +25,12 @@
 #include <QUuid>
 #include <QtTest>
 
+#if defined(Q_OS_WIN)
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
 using namespace something;
 
 namespace {
@@ -215,6 +221,7 @@ private slots:
     void cancellationDoesNotCommit();
     void recoveryRetainsChangedFilesAndItsJournal();
     void malformedJournalCannotDeleteOutsideTheProfile();
+    void installRejectsRedirectedStagingAncestorInsideProfile();
 };
 
 void DataImportTest::eligibilityAcceptsStartupStateAndExplainsSavedRecords()
@@ -564,6 +571,43 @@ void DataImportTest::malformedJournalCannotDeleteOutsideTheProfile()
     QCOMPARE(services::LegacyDataImportService::recover(profile, id, false).category(), domain::ErrorCategory::Validation);
     QVERIFY(outside.open(QIODevice::ReadOnly)); QCOMPARE(outside.readAll(), QByteArrayLiteral("keep"));
     QVERIFY(journal.exists());
+}
+
+void DataImportTest::installRejectsRedirectedStagingAncestorInsideProfile()
+{
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    const QString source = temporary.filePath(QStringLiteral("source"));
+    const QString profile = temporary.filePath(QStringLiteral("profile"));
+    QVERIFY(makeSourceFixture(source));
+    QVERIFY(QDir().mkpath(profile));
+    QVariantMap plan;
+    QVERIFY(prepare(source, profile, &plan));
+    const QString staging = QDir(profile).filePath(QStringLiteral(".legacy-import-staging"));
+    const QString redirected = QDir(profile).filePath(QStringLiteral("redirected-staging"));
+    QVERIFY(QDir().rename(staging, redirected));
+
+#if defined(Q_OS_WIN)
+    const QString nativeStaging = QDir::toNativeSeparators(staging);
+    const QString nativeTarget = QDir::toNativeSeparators(redirected);
+    DWORD linkFlags = SYMBOLIC_LINK_FLAG_DIRECTORY;
+#ifdef SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
+    linkFlags |= SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE;
+#endif
+    const bool linked = CreateSymbolicLinkW(reinterpret_cast<LPCWSTR>(nativeStaging.utf16()),
+        reinterpret_cast<LPCWSTR>(nativeTarget.utf16()), linkFlags) != 0;
+#else
+    const bool linked = QFile::link(redirected, staging);
+#endif
+    if (!linked) QSKIP("The current test platform does not permit creating a directory link.");
+
+    const QString id = plan.value(QStringLiteral("importId")).toString();
+    const QString planPath = plan.value(QStringLiteral("planPath")).toString();
+    QVERIFY(QFileInfo::exists(planPath));
+    QCOMPARE(services::LegacyDataImportService::installAssets(profile, id, planPath, {}).category(),
+             domain::ErrorCategory::Conflict);
+    QVERIFY(QFileInfo::exists(QDir(redirected).filePath(id + QStringLiteral("/plan.json"))));
+    QVERIFY(!QFileInfo::exists(QDir(profile).filePath(QStringLiteral(".legacy-import-journal.json"))));
 }
 
 void DataImportTest::cancellationDoesNotCommit()

@@ -29,8 +29,9 @@ public:
     static QString imageSource(const QString &profileDirectory, const QString &filename);
     static bool stageDeletion(const QString &profileDirectory, const QString &filename,
                               QString *stagedPath, QString *originalPath = nullptr);
-    static void restoreDeletion(const QString &originalPath, const QString &stagedPath);
-    static void finishDeletion(const QString &stagedPath);
+    static void restoreDeletion(const QString &profileDirectory,
+                                const QString &originalPath, const QString &stagedPath);
+    static void finishDeletion(const QString &profileDirectory, const QString &stagedPath);
     static void removeAbandonedStagingFiles(const QString &profileDirectory);
     static void removeInstalledIfNew(const QString &profileDirectory,
                                      const StagedSteamArtwork &artwork,

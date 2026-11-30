@@ -107,6 +107,7 @@ Item {
                         visible: root.controller.releaseVisibilityError.length > 0
                         Layout.fillWidth: true
                         text: root.controller.releaseVisibilityError
+                        textFormat: Text.PlainText
                         color: ThemeModule.Theme.error
                         font.family: ThemeModule.Theme.fontFamily
                         font.pixelSize: 11
@@ -129,6 +130,7 @@ Item {
                         visible: root.controller.markerErrorMessage.length > 0
                         Layout.fillWidth: true
                         text: root.controller.markerErrorMessage
+                        textFormat: Text.PlainText
                         color: ThemeModule.Theme.error
                         font.family: ThemeModule.Theme.fontFamily
                         font.pixelSize: 11
@@ -140,6 +142,7 @@ Item {
                                  && root.controller.releaseEventsErrorMessage.length > 0
                         Layout.fillWidth: true
                         text: root.controller.releaseEventsErrorMessage
+                        textFormat: Text.PlainText
                         color: ThemeModule.Theme.error
                         font.family: ThemeModule.Theme.fontFamily
                         font.pixelSize: 11
@@ -363,6 +366,7 @@ Item {
                     visible: root.controller.errorMessage.length > 0
                     Layout.fillWidth: true
                     text: root.controller.errorMessage
+                    textFormat: Text.PlainText
                     color: ThemeModule.Theme.error
                     wrapMode: Text.Wrap
                     Accessible.role: Accessible.AlertMessage

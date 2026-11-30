@@ -79,8 +79,8 @@ private:
     static QNetworkRequest makeNetworkRequest(const ProviderRequest &request);
     void pumpQueue();
     void startRequest(const QString &key);
-    void readAvailable(const QString &key);
-    void onReplyFinished(const QString &key);
+    void readAvailable(const QString &key, QNetworkReply *reply);
+    void onReplyFinished(const QString &key, QNetworkReply *reply);
     void onDeadline(const QString &key);
     void finishGroup(const QString &key, something::domain::AppError error);
     void removeQueuedKey(const QString &key);
@@ -93,6 +93,7 @@ private:
     QQueue<QString> m_queue;
     QSet<QString> m_activeKeys;
     bool m_shuttingDown{false};
+    bool m_drainCheckScheduled{false};
     bool m_drainEmitted{false};
 };
 

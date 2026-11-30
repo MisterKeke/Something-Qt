@@ -792,6 +792,7 @@ Item {
                     Layout.fillWidth: true
                     visible: schedulingController.errorMessage.length > 0
                     text: schedulingController.errorMessage
+                    textFormat: Text.PlainText
                     color: ThemeModule.Theme.error
                     wrapMode: Text.Wrap
                     font.family: ThemeModule.Theme.fontFamily
@@ -924,6 +925,7 @@ Item {
                                 Label {
                                     Layout.fillWidth: true
                                     text: title
+                                    textFormat: Text.PlainText
                                     color: ThemeModule.Theme.textPrimary
                                     font.family: ThemeModule.Theme.fontFamily
                                     font.pixelSize: 15
@@ -1199,6 +1201,7 @@ Item {
                             Label {
                                 Layout.fillWidth: true
                                 text: title
+                                textFormat: Text.PlainText
                                 color: completed ? ThemeModule.Theme.textSecondary : ThemeModule.Theme.textPrimary
                                 font.family: ThemeModule.Theme.fontFamily
                                 font.pixelSize: 16
@@ -1210,6 +1213,7 @@ Item {
                                 visible: description.length > 0
                                 Layout.fillWidth: true
                                 text: description
+                                textFormat: Text.PlainText
                                 color: ThemeModule.Theme.textSecondary
                                 font.family: ThemeModule.Theme.fontFamily
                                 font.pixelSize: 12
@@ -1311,9 +1315,11 @@ Item {
                                 checked: Boolean(modelData.completed)
                                 enabled: !taskController.mutationBusy
                                 text: String(modelData.title || "")
+                                textFormat: Text.PlainText
                                 Accessible.name: qsTr("Subtask: %1").arg(text)
                                 contentItem: Label {
                                     text: parent.text
+                                    textFormat: Text.PlainText
                                     color: parent.checked ? ThemeModule.Theme.textSecondary : ThemeModule.Theme.textPrimary
                                     leftPadding: parent.indicator.width + parent.spacing
                                     verticalAlignment: Text.AlignVCenter
@@ -1408,6 +1414,7 @@ Item {
             Layout.fillWidth: true
             visible: root.activeView === "history" && historyController.errorMessage.length > 0
             text: historyController.errorMessage
+            textFormat: Text.PlainText
             color: ThemeModule.Theme.error
             wrapMode: Text.Wrap
             font.family: ThemeModule.Theme.fontFamily

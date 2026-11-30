@@ -1,4 +1,5 @@
 #include "wallpaper_service.h"
+#include "managed_asset_path.h"
 
 #include <QDir>
 #include <QFile>
@@ -173,7 +174,8 @@ storage::StorageCommand WallpaperService::commitImport(QString profileDirectory,
         const QString installedPath = QDir(profileDirectory).filePath(
             QStringLiteral("assets/wallpapers/") + wallpaper.asset.filename);
         if (cancelled()) {
-            QFile::remove(installedPath);
+            if (managedassets::managedAssetPath(profileDirectory, installedPath))
+                QFile::remove(installedPath);
             reply.error = domain::AppError::cancelled();
             return reply;
         }
@@ -182,7 +184,8 @@ storage::StorageCommand WallpaperService::commitImport(QString profileDirectory,
         const QString selection = QStringLiteral("custom:") + wallpaper.id;
         const auto inserted = repositories.wallpapers.addAndSelect(record, selection, cancelled);
         if (!inserted.succeeded()) {
-            QFile::remove(installedPath);
+            if (managedassets::managedAssetPath(profileDirectory, installedPath))
+                QFile::remove(installedPath);
             reply.error = inserted.error;
             return reply;
         }
@@ -210,17 +213,17 @@ storage::StorageCommand WallpaperService::deleteWallpaper(QString profileDirecto
             return reply;
         }
         if (cancelled()) {
-            WallpaperAssetStore::restoreDeletion(originalPath, stagedPath);
+            WallpaperAssetStore::restoreDeletion(profileDirectory, originalPath, stagedPath);
             reply.error = domain::AppError::cancelled();
             return reply;
         }
         const auto removed = repositories.wallpapers.remove(wallpaper.id, cancelled);
         if (!removed.succeeded()) {
-            WallpaperAssetStore::restoreDeletion(originalPath, stagedPath);
+            WallpaperAssetStore::restoreDeletion(profileDirectory, originalPath, stagedPath);
             reply.error = removed.error;
             return reply;
         }
-        WallpaperAssetStore::finishDeletion(stagedPath);
+        WallpaperAssetStore::finishDeletion(profileDirectory, stagedPath);
         const auto selected = repositories.preferences.selectedWallpaper();
         reply.values.insert(QStringLiteral("selected"), selected.succeeded()
             ? selected.value : defaultSelection());

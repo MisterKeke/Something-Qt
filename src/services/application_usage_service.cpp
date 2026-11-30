@@ -62,6 +62,10 @@ ApplicationUsageService::ApplicationUsageService(
     m_checkpointTimer.setTimerType(Qt::CoarseTimer);
     connect(&m_checkpointTimer, &QTimer::timeout, this,
             [this] { checkpoint(); });
+    m_preferenceRetryTimer.setSingleShot(true);
+    m_preferenceRetryTimer.setInterval(1000);
+    connect(&m_preferenceRetryTimer, &QTimer::timeout, this,
+            [this] { retryPreferenceWrites(); });
     if (m_graph) {
         m_profileMaintenance = m_graph->isProfileMaintenance();
         connect(m_graph, &application::ApplicationServiceGraph::storageOperationFinished,
@@ -100,6 +104,7 @@ QString ApplicationUsageService::trackingStatus() const
     if (!m_configurationLoaded)
         return m_configurationDiagnostic.isEmpty()
             ? tr("Waiting for local storage.") : m_configurationDiagnostic;
+    if (!m_preferenceDiagnostic.isEmpty()) return m_preferenceDiagnostic;
     if (!m_enabled) return tr("Tracking is paused.");
     if (!m_storageDiagnostic.isEmpty()) return m_storageDiagnostic;
     if (!m_configurationDiagnostic.isEmpty()) return m_configurationDiagnostic;
@@ -198,6 +203,7 @@ void ApplicationUsageService::onProfileMaintenanceChanged(bool active)
     m_profileMaintenance = active;
     if (active) {
         m_checkpointTimer.stop();
+        m_preferenceRetryTimer.stop();
         const QStringList activeIds = m_active.keys();
         const qint64 nowMono = m_monotonic.elapsed();
         const QDateTime nowUtc = QDateTime::currentDateTimeUtc();
@@ -218,12 +224,15 @@ void ApplicationUsageService::onProfileMaintenanceChanged(bool active)
         return;
     }
     checkpoint();
+    if (m_enabledPreferenceNeedsSave || m_retentionPreferenceNeedsSave)
+        m_preferenceRetryTimer.start();
     if (m_enabled && supported() && !m_storageBackpressurePaused) setTrackingActive(true);
     emit stateChanged();
 }
 
 void ApplicationUsageService::setTrackingEnabled(bool enabled)
 {
+    if (m_shutdownPreparing) return;
     if (m_profileMaintenance) {
         m_configurationDiagnostic = tr("Usage settings cannot change during profile maintenance.");
         emit stateChanged();
@@ -246,34 +255,28 @@ void ApplicationUsageService::setTrackingEnabled(bool enabled)
         checkpoint();
     }
 
-    submitStorage({PendingOperation::Kind::SetEnabled, {}},
-        [enabled](storage::StorageRepositories &repositories, const std::function<bool()> &cancelled) {
-            storage::StorageReply reply;
-            if (!cancelled() && !repositories.applicationUsage.setEnabled(enabled))
-                reply.error = domain::AppError(domain::ErrorCategory::Storage);
-            else if (cancelled()) reply.error = domain::AppError::cancelled();
-            return reply;
-        });
+    const quint64 generation = ++m_enabledPreferenceGeneration;
+    m_enabledPreferenceNeedsSave = true;
+    updatePreferenceDiagnostic();
+    persistEnabledPreference(generation, enabled);
     emit stateChanged();
 }
 
 void ApplicationUsageService::setRetentionDays(int days)
 {
+    if (m_shutdownPreparing) return;
     if (m_profileMaintenance) {
         m_configurationDiagnostic = tr("Usage settings cannot change during profile maintenance.");
         emit stateChanged();
         return;
     }
-    if (!m_configurationLoaded || days < 0 || days > 3650 || m_retentionDays == days) return;
-    m_retentionDays = days;
-    submitStorage({PendingOperation::Kind::SetRetention, {}},
-        [days](storage::StorageRepositories &repositories, const std::function<bool()> &cancelled) {
-            storage::StorageReply reply;
-            if (cancelled()) reply.error = domain::AppError::cancelled();
-            else if (!repositories.applicationUsage.setRetentionDays(days))
-                reply.error = domain::AppError(domain::ErrorCategory::Storage);
-            return reply;
-        });
+    if (!m_configurationLoaded || days < 0 || days > 3650
+        || m_requestedRetentionDays == days) return;
+    m_requestedRetentionDays = days;
+    const quint64 generation = ++m_retentionPreferenceGeneration;
+    m_retentionPreferenceNeedsSave = true;
+    updatePreferenceDiagnostic();
+    persistRetentionPreference(generation, days);
     emit stateChanged();
 }
 
@@ -384,6 +387,7 @@ void ApplicationUsageService::prepareShutdown()
     if (m_shutdownPreparing) return;
     m_shutdownPreparing = true;
     m_checkpointTimer.stop();
+    m_preferenceRetryTimer.stop();
     if (m_platform) m_platform->stop();
     const QStringList activeIds = m_active.keys();
     const qint64 nowMono = m_monotonic.elapsed();
@@ -394,13 +398,103 @@ void ApplicationUsageService::prepareShutdown()
     m_checkpointRequested = false;
     submitCheckpointBatch(m_checkpointsInFlight > 0);
     emit liveApplicationsChanged();
-    if (m_checkpointsInFlight == 0) {
-        const bool hasPending = !m_pendingApplications.isEmpty() || !m_pendingSessions.isEmpty()
-            || !m_pendingSegments.isEmpty();
-        completeShutdownFlush(!hasPending && !m_shutdownCheckpointFailed,
-            hasPending || m_shutdownCheckpointFailed
-                ? tr("The final application usage checkpoint could not be confirmed.") : QString());
+    maybeCompleteShutdownFlush();
+}
+
+void ApplicationUsageService::persistEnabledPreference(quint64 generation, bool enabled)
+{
+    PendingOperation operation{PendingOperation::Kind::SetEnabled, {}};
+    operation.preferenceGeneration = generation;
+    operation.enabledPreference = enabled;
+    const bool accepted = submitStorage(std::move(operation),
+        [enabled](storage::StorageRepositories &repositories,
+                  const std::function<bool()> &cancelled) {
+            storage::StorageReply reply;
+            if (cancelled()) reply.error = domain::AppError::cancelled();
+            else if (!repositories.applicationUsage.setEnabled(enabled))
+                reply.error = domain::AppError(domain::ErrorCategory::Storage);
+            return reply;
+        });
+    if (!accepted) {
+        m_enabledPreferenceNeedsSave = true;
+        updatePreferenceDiagnostic();
+        if (!m_shutdownPreparing && !m_profileMaintenance) m_preferenceRetryTimer.start();
+        maybeCompleteShutdownFlush();
     }
+}
+
+void ApplicationUsageService::persistRetentionPreference(quint64 generation, int days)
+{
+    PendingOperation operation{PendingOperation::Kind::SetRetention, {}};
+    operation.preferenceGeneration = generation;
+    operation.retentionPreferenceDays = days;
+    const bool accepted = submitStorage(std::move(operation),
+        [days](storage::StorageRepositories &repositories,
+               const std::function<bool()> &cancelled) {
+            storage::StorageReply reply;
+            if (cancelled()) reply.error = domain::AppError::cancelled();
+            else if (!repositories.applicationUsage.setRetentionDays(days))
+                reply.error = domain::AppError(domain::ErrorCategory::Storage);
+            return reply;
+        });
+    if (!accepted) {
+        m_retentionPreferenceNeedsSave = true;
+        updatePreferenceDiagnostic();
+        if (!m_shutdownPreparing && !m_profileMaintenance) m_preferenceRetryTimer.start();
+        maybeCompleteShutdownFlush();
+    }
+}
+
+void ApplicationUsageService::retryPreferenceWrites()
+{
+    if (m_shutdownPreparing || m_profileMaintenance || !m_configurationLoaded) return;
+    if (m_enabledPreferenceNeedsSave)
+        persistEnabledPreference(m_enabledPreferenceGeneration, m_enabled);
+    if (m_retentionPreferenceNeedsSave)
+        persistRetentionPreference(m_retentionPreferenceGeneration, m_requestedRetentionDays);
+}
+
+void ApplicationUsageService::updatePreferenceDiagnostic()
+{
+    if (m_enabledPreferenceNeedsSave && !m_enabled) {
+        m_preferenceDiagnostic = tr("Tracking is paused immediately, but the pause is not yet confirmed in storage. Retrying the save.");
+    } else if (m_enabledPreferenceNeedsSave || m_retentionPreferenceNeedsSave) {
+        m_preferenceDiagnostic = tr("A usage preference is not yet confirmed in storage. Retrying the save.");
+    } else {
+        m_preferenceDiagnostic.clear();
+        m_preferenceRetryTimer.stop();
+    }
+}
+
+void ApplicationUsageService::maybeCompleteShutdownFlush()
+{
+    if (!m_shutdownPreparing || m_shutdownFlushReported || m_checkpointsInFlight > 0) return;
+    for (const PendingOperation &operation : std::as_const(m_operations)) {
+        if (operation.kind == PendingOperation::Kind::SetEnabled
+            || operation.kind == PendingOperation::Kind::SetRetention) return;
+    }
+    // Give unsaved intent one final attempt after accepted writes and checkpoints
+    // have drained. Set the flags before submitting because rejection can be synchronous.
+    if (m_enabledPreferenceNeedsSave && !m_shutdownEnabledRetryAttempted) {
+        m_shutdownEnabledRetryAttempted = true;
+        persistEnabledPreference(m_enabledPreferenceGeneration, m_enabled);
+        return;
+    }
+    if (m_retentionPreferenceNeedsSave && !m_shutdownRetentionRetryAttempted) {
+        m_shutdownRetentionRetryAttempted = true;
+        persistRetentionPreference(m_retentionPreferenceGeneration, m_requestedRetentionDays);
+        return;
+    }
+    const bool historyPending = !m_pendingApplications.isEmpty() || !m_pendingSessions.isEmpty()
+        || !m_pendingSegments.isEmpty();
+    QStringList diagnostics;
+    if (m_shutdownCheckpointFailed || historyPending)
+        diagnostics.push_back(tr("The final application usage checkpoint could not be confirmed."));
+    if (m_enabledPreferenceNeedsSave && !m_enabled)
+        diagnostics.push_back(tr("The usage tracking pause could not be saved. Tracking may resume the next time Something opens."));
+    if (m_retentionPreferenceNeedsSave || (m_enabledPreferenceNeedsSave && m_enabled))
+        diagnostics.push_back(tr("A usage preference could not be confirmed before shutdown."));
+    completeShutdownFlush(diagnostics.isEmpty(), diagnostics.join(QLatin1Char('\n')));
 }
 
 void ApplicationUsageService::persistExclusion(
@@ -454,11 +548,7 @@ void ApplicationUsageService::onStorageFinished(quint64 operationId,
             }
         }
         if (m_shutdownPreparing && m_checkpointsInFlight == 0) {
-            const bool hasPending = !m_pendingApplications.isEmpty() || !m_pendingSessions.isEmpty()
-                || !m_pendingSegments.isEmpty();
-            completeShutdownFlush(!hasPending && !m_shutdownCheckpointFailed,
-                hasPending || m_shutdownCheckpointFailed
-                    ? tr("The final application usage checkpoint could not be confirmed.") : QString());
+            maybeCompleteShutdownFlush();
         } else if (m_checkpointRequested && m_checkpointsInFlight == 0) {
             m_checkpointRequested = false;
             checkpoint();
@@ -499,6 +589,48 @@ void ApplicationUsageService::onStorageFinished(quint64 operationId,
         return;
     }
 
+    if (operation.kind == PendingOperation::Kind::SetEnabled) {
+        if (!error.isError() && !error.isCancelled()) {
+            m_persistedEnabledGeneration = std::max(
+                m_persistedEnabledGeneration, operation.preferenceGeneration);
+            if (operation.preferenceGeneration == m_enabledPreferenceGeneration
+                && operation.enabledPreference == m_enabled) {
+                m_enabledPreferenceNeedsSave = false;
+            }
+        } else if (operation.preferenceGeneration == m_enabledPreferenceGeneration) {
+            m_enabledPreferenceNeedsSave = true;
+        }
+        updatePreferenceDiagnostic();
+        if (m_enabledPreferenceNeedsSave || m_retentionPreferenceNeedsSave) {
+            if (!m_shutdownPreparing && !m_profileMaintenance) m_preferenceRetryTimer.start();
+        }
+        emit stateChanged();
+        maybeCompleteShutdownFlush();
+        return;
+    }
+
+    if (operation.kind == PendingOperation::Kind::SetRetention) {
+        if (!error.isError() && !error.isCancelled()) {
+            if (operation.preferenceGeneration >= m_persistedRetentionGeneration) {
+                m_persistedRetentionGeneration = operation.preferenceGeneration;
+                m_retentionDays = operation.retentionPreferenceDays;
+            }
+            if (operation.preferenceGeneration == m_retentionPreferenceGeneration
+                && operation.retentionPreferenceDays == m_requestedRetentionDays) {
+                m_retentionPreferenceNeedsSave = false;
+            }
+        } else if (operation.preferenceGeneration == m_retentionPreferenceGeneration) {
+            m_retentionPreferenceNeedsSave = true;
+        }
+        updatePreferenceDiagnostic();
+        if (m_enabledPreferenceNeedsSave || m_retentionPreferenceNeedsSave) {
+            if (!m_shutdownPreparing && !m_profileMaintenance) m_preferenceRetryTimer.start();
+        }
+        emit stateChanged();
+        maybeCompleteShutdownFlush();
+        return;
+    }
+
     if (error.isError() && !error.isCancelled()) {
         m_storageDiagnostic = tr("Usage tracking could not save a local setting.");
         qCWarning(lcUsage) << "storage_operation_failed" << int(operation.kind);
@@ -524,6 +656,9 @@ void ApplicationUsageService::onStorageFinished(quint64 operationId,
                     map.value(QStringLiteral("createdAtUtc")).toString()});
             }
             m_configurationLoaded = true;
+            m_requestedRetentionDays = m_retentionDays;
+            m_persistedEnabledGeneration = m_enabledPreferenceGeneration;
+            m_persistedRetentionGeneration = m_retentionPreferenceGeneration;
             if (m_enabled && supported()) {
                 setTrackingActive(true);
                 m_checkpointTimer.start();
@@ -873,8 +1008,16 @@ storage::ApplicationUsageCheckpoint ApplicationUsageService::takeCheckpoint()
     m_pendingApplications.clear();
     const QString checkpointUtc = utcString(QDateTime::currentDateTimeUtc());
     QHash<QString, storage::ApplicationUsageSession> sessions;
-    for (const auto &session : std::as_const(m_pendingSessions))
-        sessions.insert(session.sessionId, session);
+    const auto keepNewestSession = [&sessions](const storage::ApplicationUsageSession &session) {
+        auto existing = sessions.find(session.sessionId);
+        if (existing == sessions.end()
+            || (existing->active && !session.active)
+            || (existing->active == session.active
+                && session.lastCheckpointUtc >= existing->lastCheckpointUtc)) {
+            sessions.insert(session.sessionId, session);
+        }
+    };
+    for (const auto &session : std::as_const(m_pendingSessions)) keepNewestSession(session);
     for (auto it = m_active.begin(); it != m_active.end(); ++it) {
         storage::ApplicationUsageMetadata record{it.key(), it->application.executablePath,
             it->application.executableName, it->application.displayName,
@@ -889,8 +1032,8 @@ storage::ApplicationUsageCheckpoint ApplicationUsageService::takeCheckpoint()
             if (existing->displayName.isEmpty()) existing->displayName = record.displayName;
         }
         it->lastCheckpointUtc = checkpointUtc;
-        sessions.insert(it->sessionId, {it->sessionId, it.key(), it->startedUtc, {}, checkpointUtc,
-                                        {}, it->durationMs, true});
+        keepNewestSession({it->sessionId, it.key(), it->startedUtc, {}, checkpointUtc,
+                           {}, it->durationMs, true});
     }
     m_pendingSessions.clear();
     for (auto it = sessions.cbegin(); it != sessions.cend(); ++it)
