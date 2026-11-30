@@ -98,8 +98,32 @@ public:
     {
         if (cancellation.isCancellationRequested()) return domain::AppError::cancelled();
         QMutexLocker lock(&m_mutex);
+        if (m_blockNextLaunch) {
+            m_launchEntered = true;
+            m_launchCondition.wakeAll();
+            while (!m_releaseLaunch) m_launchCondition.wait(&m_mutex);
+            m_blockNextLaunch = false;
+        }
         m_launchedPaths.push_back(canonicalPath);
         return {};
+    }
+    void blockNextLaunch()
+    {
+        QMutexLocker lock(&m_mutex);
+        m_blockNextLaunch = true;
+        m_launchEntered = false;
+        m_releaseLaunch = false;
+    }
+    bool launchEntered() const
+    {
+        QMutexLocker lock(&m_mutex);
+        return m_launchEntered;
+    }
+    void releaseLaunch()
+    {
+        QMutexLocker lock(&m_mutex);
+        m_releaseLaunch = true;
+        m_launchCondition.wakeAll();
     }
     QStringList launchedPaths() const
     {
@@ -110,10 +134,14 @@ public:
 private:
     mutable QMutex m_mutex;
     mutable QWaitCondition m_resolveCondition;
+    mutable QWaitCondition m_launchCondition;
     mutable QStringList m_launchedPaths;
     mutable bool m_blockNextResolve{false};
     mutable bool m_resolveEntered{false};
     mutable bool m_releaseResolve{false};
+    mutable bool m_blockNextLaunch{false};
+    mutable bool m_launchEntered{false};
+    mutable bool m_releaseLaunch{false};
 };
 
 domain::AutomationRule urlRule(QString id, QString trigger, QString url,
@@ -180,6 +208,9 @@ class AutomationUsageControllerIntegrationTest final : public QObject {
 private slots:
     void scheduledStartupAndMissedSlotsAreNotReplayed();
     void productionSchedulerSequencesActionsAndPersistsHistory();
+    void synchronousActionOutcomeIsRecordedBeforeShutdownDrain();
+    void missingLaunchTargetIsRecordedAsFailed();
+    void setupPauseStopsBetweenMembersAndKeepsStartedLaunch();
     void taskCompletionWaitsForTheLatestRuleReload();
     void overdueScanFiltersDurableClaimsByRuleAndDueDate();
     void globalTaskRuleCanLaunchAFakeSavedApplication();
@@ -288,6 +319,224 @@ void AutomationUsageControllerIntegrationTest::productionSchedulerSequencesActio
     controller.prepareShutdown();
     QTRY_COMPARE_WITH_TIMEOUT(prepared.count(), 1, 5000);
     QVERIFY(prepared.constFirst().at(0).toBool());
+    graph.shutdown();
+    QTRY_VERIFY_WITH_TIMEOUT(graph.isShutdownComplete(), 5000);
+}
+
+void AutomationUsageControllerIntegrationTest::synchronousActionOutcomeIsRecordedBeforeShutdownDrain()
+{
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    application::ApplicationServiceGraph graph(QStringLiteral("automation-shutdown-action"),
+                                               temporary.path());
+    graph.start();
+    QTRY_VERIFY_WITH_TIMEOUT(
+        graph.lifecycle().state() == application::ApplicationLifecycle::State::Running, 5000);
+
+    auto rule = urlRule(QStringLiteral("shutdown-action-rule"),
+        QStringLiteral("task.completed"), QStringLiteral("https://attempted.example/"));
+    domain::AutomationAction secondAction;
+    secondAction.id = QStringLiteral("second-action");
+    secondAction.type = QStringLiteral("open_url");
+    secondAction.url = QStringLiteral("https://must-not-run.example/");
+    secondAction.order = 1;
+    rule.actions.push_back(secondAction);
+    QVERIFY(seedRule(graph, rule));
+
+    controllers::AutomationController *controllerPtr = nullptr;
+    QStringList opened;
+    controllers::AutomationController controller(&graph, nullptr, nullptr, nullptr, nullptr,
+        nullptr, [&controllerPtr, &opened](const QUrl &url) {
+            opened.push_back(url.toString());
+            if (controllerPtr) controllerPtr->prepareShutdown();
+            return false;
+        });
+    controllerPtr = &controller;
+    QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+    QSignalSpy execution(&controller, &controllers::AutomationController::executionChanged);
+    QSignalSpy prepared(&controller,
+        &controllers::AutomationController::shutdownPreparationFinished);
+
+    controller.onTaskCompletionCommitted(QStringLiteral("task:completed:77:revision:2"),
+        {{QStringLiteral("id"), 77}, {QStringLiteral("title"), QStringLiteral("Shutdown task")},
+         {QStringLiteral("priority"), QStringLiteral("medium")},
+         {QStringLiteral("tags"), QStringList{}}, {QStringLiteral("dueDate"), QString()},
+         {QStringLiteral("completed"), true},
+         {QStringLiteral("completedAtUtc"), QStringLiteral("2026-06-15T09:00:00.000Z")}},
+        false, true);
+
+    QTRY_COMPARE_WITH_TIMEOUT(prepared.count(), 1, 5000);
+    QVERIFY(prepared.constFirst().at(0).toBool());
+    QCOMPARE(opened, QStringList{QStringLiteral("https://attempted.example/")});
+    QTRY_VERIFY_WITH_TIMEOUT(!execution.isEmpty(), 5000);
+    QCOMPARE(execution.constLast().at(1).toString(), QStringLiteral("canceled"));
+
+    QVariantMap history;
+    QVERIFY(waitForStorage(graph, [](storage::StorageRepositories &repositories,
+        const std::function<bool()> &) {
+        const auto rows = repositories.automations.history(QStringLiteral("shutdown-action-rule"),
+            QStringLiteral("canceled"), QStringLiteral("task.completed"),
+            {}, {}, 10, 0);
+        if (!rows.succeeded()) return storage::StorageReply{{}, {}, rows.error};
+        storage::StorageReply reply;
+        reply.values.insert(QStringLiteral("rows"), rows.value);
+        return reply;
+    }, &history));
+    const QVariantList rows = history.value(QStringLiteral("rows")).toList();
+    QCOMPARE(rows.size(), 1);
+    const QVariantMap savedExecution = rows.constFirst().toMap();
+    QCOMPARE(savedExecution.value(QStringLiteral("status")).toString(), QStringLiteral("canceled"));
+    QCOMPARE(savedExecution.value(QStringLiteral("actionsAttempted")).toInt(), 1);
+    QCOMPARE(savedExecution.value(QStringLiteral("actionsCompleted")).toInt(), 0);
+    QVERIFY(savedExecution.value(QStringLiteral("actionDetails")).toString()
+        .contains(QStringLiteral("open_url: failed")));
+
+    graph.shutdown();
+    QTRY_VERIFY_WITH_TIMEOUT(graph.isShutdownComplete(), 5000);
+}
+
+void AutomationUsageControllerIntegrationTest::missingLaunchTargetIsRecordedAsFailed()
+{
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    FakeDesktopApplicationsPlatform desktopPlatform;
+    application::ApplicationServiceGraph graph(QStringLiteral("automation-missing-target"),
+                                               temporary.path());
+    graph.start();
+    QTRY_VERIFY_WITH_TIMEOUT(
+        graph.lifecycle().state() == application::ApplicationLifecycle::State::Running, 5000);
+
+    auto rule = urlRule(QStringLiteral("missing-target-rule"),
+        QStringLiteral("task.completed"), {});
+    rule.actions[0].id = QStringLiteral("missing-application-action");
+    rule.actions[0].type = QStringLiteral("launch_application");
+    rule.actions[0].targetId = 987654321;
+    QVERIFY(seedRule(graph, rule));
+
+    controllers::AutomationController controller(&graph, nullptr, nullptr,
+        &desktopPlatform, nullptr);
+    QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+    QSignalSpy execution(&controller, &controllers::AutomationController::executionChanged);
+    controller.onTaskCompletionCommitted(QStringLiteral("missing-target-event"),
+        {{QStringLiteral("id"), 78}, {QStringLiteral("title"), QStringLiteral("Missing target task")},
+         {QStringLiteral("priority"), QStringLiteral("medium")},
+         {QStringLiteral("tags"), QStringList{}}, {QStringLiteral("dueDate"), QString()},
+         {QStringLiteral("completed"), true},
+         {QStringLiteral("completedAtUtc"), QStringLiteral("2026-06-15T09:00:00.000Z")}},
+        false, true);
+
+    QTRY_VERIFY_WITH_TIMEOUT(!execution.isEmpty()
+        && execution.constLast().at(1).toString() == QStringLiteral("failed"), 5000);
+    QVERIFY(desktopPlatform.launchedPaths().isEmpty());
+    QVariantMap history;
+    QVERIFY(waitForStorage(graph, [](storage::StorageRepositories &repositories,
+        const std::function<bool()> &) {
+        const auto rows = repositories.automations.history(QStringLiteral("missing-target-rule"),
+            QStringLiteral("failed"), QStringLiteral("task.completed"), {}, {}, 10, 0);
+        if (!rows.succeeded()) return storage::StorageReply{{}, {}, rows.error};
+        storage::StorageReply reply;
+        reply.values.insert(QStringLiteral("rows"), rows.value);
+        return reply;
+    }, &history));
+    const QVariantList rows = history.value(QStringLiteral("rows")).toList();
+    QCOMPARE(rows.size(), 1);
+    const QVariantMap saved = rows.constFirst().toMap();
+    QCOMPARE(saved.value(QStringLiteral("actionsAttempted")).toInt(), 1);
+    QCOMPARE(saved.value(QStringLiteral("actionsCompleted")).toInt(), 0);
+    QVERIFY(saved.value(QStringLiteral("actionDetails")).toString()
+        .contains(QStringLiteral("Target application not found.")));
+
+    QSignalSpy prepared(&controller,
+        &controllers::AutomationController::shutdownPreparationFinished);
+    controller.prepareShutdown();
+    QTRY_COMPARE_WITH_TIMEOUT(prepared.count(), 1, 5000);
+    graph.shutdown();
+    QTRY_VERIFY_WITH_TIMEOUT(graph.isShutdownComplete(), 5000);
+}
+
+void AutomationUsageControllerIntegrationTest::setupPauseStopsBetweenMembersAndKeepsStartedLaunch()
+{
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    FakeDesktopApplicationsPlatform desktopPlatform;
+    application::ApplicationServiceGraph graph(QStringLiteral("automation-setup-cancel"),
+                                               temporary.path());
+    graph.start();
+    QTRY_VERIFY_WITH_TIMEOUT(
+        graph.lifecycle().state() == application::ApplicationLifecycle::State::Running, 5000);
+
+    QVariantMap setupValues;
+    QVERIFY(waitForStorage(graph, [](storage::StorageRepositories &repositories,
+        const std::function<bool()> &cancelled) {
+        if (cancelled()) return storage::StorageReply{{}, {}, domain::AppError::cancelled()};
+        const auto first = repositories.applications.add(
+            QStringLiteral("First Setup member"), QStringLiteral("C:/Fake/First.exe"));
+        if (!first.succeeded()) return storage::StorageReply{{}, {}, first.error};
+        const auto second = repositories.applications.add(
+            QStringLiteral("Second Setup member"), QStringLiteral("C:/Fake/Second.exe"));
+        if (!second.succeeded()) return storage::StorageReply{{}, {}, second.error};
+        storage::Setup setup;
+        setup.name = QStringLiteral("Two application Setup");
+        setup.applicationIds = {first.value.id, second.value.id};
+        const auto saved = repositories.setups.save(std::move(setup), false);
+        if (!saved.succeeded()) return storage::StorageReply{{}, {}, saved.error};
+        storage::StorageReply reply;
+        reply.values.insert(QStringLiteral("setupId"), saved.value.id);
+        return reply;
+    }, &setupValues));
+    const qint64 setupId = setupValues.value(QStringLiteral("setupId")).toLongLong();
+    QVERIFY(setupId > 0);
+
+    auto rule = urlRule(QStringLiteral("setup-cancel-rule"),
+        QStringLiteral("task.completed"), {});
+    rule.actions[0].id = QStringLiteral("launch-setup-action");
+    rule.actions[0].type = QStringLiteral("launch_setup");
+    rule.actions[0].targetId = setupId;
+    QVERIFY(seedRule(graph, rule));
+
+    controllers::AutomationController controller(&graph, nullptr, nullptr,
+        &desktopPlatform, nullptr);
+    QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+    QSignalSpy execution(&controller, &controllers::AutomationController::executionChanged);
+    desktopPlatform.blockNextLaunch();
+    const auto releaseLaunch = qScopeGuard([&desktopPlatform] { desktopPlatform.releaseLaunch(); });
+    controller.onTaskCompletionCommitted(QStringLiteral("setup-cancel-event"),
+        {{QStringLiteral("id"), 79}, {QStringLiteral("title"), QStringLiteral("Setup task")},
+         {QStringLiteral("priority"), QStringLiteral("medium")},
+         {QStringLiteral("tags"), QStringList{}}, {QStringLiteral("dueDate"), QString()},
+         {QStringLiteral("completed"), true},
+         {QStringLiteral("completedAtUtc"), QStringLiteral("2026-06-15T09:00:00.000Z")}},
+        false, true);
+
+    QTRY_VERIFY_WITH_TIMEOUT(desktopPlatform.launchEntered(), 5000);
+    controller.setPaused(true);
+    QTRY_VERIFY_WITH_TIMEOUT(controller.paused(), 5000);
+    desktopPlatform.releaseLaunch();
+    QTRY_VERIFY_WITH_TIMEOUT(!execution.isEmpty()
+        && execution.constLast().at(1).toString() == QStringLiteral("canceled"), 5000);
+    QCOMPARE(desktopPlatform.launchedPaths(), QStringList{QStringLiteral("C:/Fake/First.exe")});
+
+    QVariantMap history;
+    QVERIFY(waitForStorage(graph, [](storage::StorageRepositories &repositories,
+        const std::function<bool()> &) {
+        const auto rows = repositories.automations.history(QStringLiteral("setup-cancel-rule"),
+            QStringLiteral("canceled"), QStringLiteral("task.completed"), {}, {}, 10, 0);
+        if (!rows.succeeded()) return storage::StorageReply{{}, {}, rows.error};
+        storage::StorageReply reply;
+        reply.values.insert(QStringLiteral("rows"), rows.value);
+        return reply;
+    }, &history));
+    const QVariantList rows = history.value(QStringLiteral("rows")).toList();
+    QCOMPARE(rows.size(), 1);
+    const QVariantMap saved = rows.constFirst().toMap();
+    QCOMPARE(saved.value(QStringLiteral("status")).toString(), QStringLiteral("canceled"));
+    QVERIFY(saved.value(QStringLiteral("actionDetails")).toString()
+        .contains(QStringLiteral("starting 1 of 2 applications")));
+
+    QSignalSpy prepared(&controller,
+        &controllers::AutomationController::shutdownPreparationFinished);
+    controller.prepareShutdown();
+    QTRY_COMPARE_WITH_TIMEOUT(prepared.count(), 1, 5000);
     graph.shutdown();
     QTRY_VERIFY_WITH_TIMEOUT(graph.isShutdownComplete(), 5000);
 }

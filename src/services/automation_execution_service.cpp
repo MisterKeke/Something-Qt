@@ -104,9 +104,19 @@ void AutomationExecutionService::executeCurrentAction(const QString &executionId
     }
     const domain::AutomationAction action = it->rule.actions.at(it->nextAction++);
     const ActionRequest request = prepareAction(executionId, *it, action);
-    if (m_ports.executeAction) m_ports.executeAction(request);
-    else completeAction(request, QStringLiteral("failed"),
+    it->actionDispatchInFlight = true;
+    if (m_ports.executeAction) {
+        m_ports.executeAction(request);
+        // An adapter may be asynchronous. Keep the dispatch marked in flight only
+        // until the adapter returns; completeAction clears it for synchronous replies.
+        auto current = m_running.find(executionId);
+        if (current != m_running.end()
+            && current->currentAction.sequence == request.sequence)
+            current->actionDispatchInFlight = false;
+    } else {
+        completeAction(request, QStringLiteral("failed"),
                         QStringLiteral("Automation action execution is unavailable."));
+    }
 }
 
 void AutomationExecutionService::completeAction(const ActionRequest &request,
@@ -120,6 +130,7 @@ void AutomationExecutionService::completeAction(const ActionRequest &request,
         return;
     }
     if (it->currentAction.sequence != request.sequence || it->actionResultPending) return;
+    it->actionDispatchInFlight = false;
     it->launchInFlight = false;
     it->actionResultPending = true;
     persistActionResult(request, std::move(status), std::move(errorMessage));
@@ -130,7 +141,8 @@ void AutomationExecutionService::requestFinish(const QString &executionId,
 {
     auto it = m_running.find(executionId);
     if (it == m_running.end()) return;
-    if (it->launchInFlight && status == QStringLiteral("canceled")) {
+    if ((it->launchInFlight || it->actionDispatchInFlight)
+        && status == QStringLiteral("canceled")) {
         it->stopping = true;
         it->requestedFinalStatus = std::move(status);
         it->requestedFinalError = std::move(errorMessage);

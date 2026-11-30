@@ -5,6 +5,7 @@
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QSqlError>
+#include <QVariant>
 
 namespace something::storage::repository_detail {
 
@@ -55,6 +56,11 @@ inline domain::ErrorCategory queryFailure(const QSqlQuery &query)
     // SQLite constraint result codes, including extended codes, share low byte 19.
     return nativeCodeOk && (nativeCode & 0xff) == 19
         ? domain::ErrorCategory::Conflict : domain::ErrorCategory::Storage;
+}
+
+inline QVariant nullableString(const QString &value)
+{
+    return value.isEmpty() ? QVariant() : QVariant(value);
 }
 
 } // namespace something::storage::repository_detail

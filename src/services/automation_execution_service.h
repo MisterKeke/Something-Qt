@@ -87,6 +87,7 @@ private:
         domain::AutomationEvent event;
         int nextAction{0};
         bool stopping{false};
+        bool actionDispatchInFlight{false};
         bool launchInFlight{false};
         bool actionResultPending{false};
         application::CancellationSource launchCancellation;

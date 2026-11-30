@@ -165,16 +165,17 @@ void CalendarController::setShowGameReleases(bool visible)
         return;
     }
     m_visibilityOperationId = operation.id.value;
-    m_pending.insert(operation.id.value, Action::SaveReleaseVisibility);
-    if (!m_graph->submitStorage(operation,
-            services::PreferencesService::setGameReleasesVisibleInCalendar(visible))) {
-        if (m_pending.remove(operation.id.value) > 0) {
-            m_visibilityOperationId = 0;
-            m_showGameReleases = m_visibilityBeforeSave;
-            m_releaseVisibilitySaving = false;
-            m_releaseVisibilityError = QStringLiteral(
-                "Calendar release visibility could not be saved.");
-        }
+    const bool tracked = m_pending.track(operation, Action::SaveReleaseVisibility);
+    Q_ASSERT(tracked);
+    if (!tracked) return;
+    const auto submission = m_pending.submit(*m_graph, operation,
+        services::PreferencesService::setGameReleasesVisibleInCalendar(visible));
+    if (submission == OperationRouter::Submission::Rejected) {
+        m_visibilityOperationId = 0;
+        m_showGameReleases = m_visibilityBeforeSave;
+        m_releaseVisibilitySaving = false;
+        m_releaseVisibilityError = QStringLiteral(
+            "Calendar release visibility could not be saved.");
     }
     emit stateChanged();
 }
@@ -254,17 +255,18 @@ void CalendarController::loadReleaseVisibility()
         return;
     }
     m_visibilityOperationId = operation.id.value;
-    m_pending.insert(operation.id.value, Action::LoadReleaseVisibility);
+    const bool tracked = m_pending.track(operation, Action::LoadReleaseVisibility);
+    Q_ASSERT(tracked);
+    if (!tracked) return;
     m_releaseVisibilityLoading = true;
-    if (!m_graph->submitStorage(operation,
-            services::PreferencesService::loadGameReleasesVisibleInCalendar())) {
-        if (m_pending.remove(operation.id.value) > 0) {
-            m_visibilityOperationId = 0;
-            m_releaseVisibilityLoading = false;
-            m_releaseVisibilityLoaded = true;
-            m_releaseVisibilityError = QStringLiteral(
-                "Calendar release visibility could not be loaded; releases are shown by default.");
-        }
+    const auto submission = m_pending.submit(*m_graph, operation,
+        services::PreferencesService::loadGameReleasesVisibleInCalendar());
+    if (submission == OperationRouter::Submission::Rejected) {
+        m_visibilityOperationId = 0;
+        m_releaseVisibilityLoading = false;
+        m_releaseVisibilityLoaded = true;
+        m_releaseVisibilityError = QStringLiteral(
+            "Calendar release visibility could not be loaded; releases are shown by default.");
     }
     emit stateChanged();
 }
@@ -273,9 +275,7 @@ void CalendarController::loadSelectedDate(bool clearRows)
 {
     if (!m_ready || m_selectedDate.isEmpty()) return;
     if (m_dateOperationId != 0) {
-        m_graph->cancelOperation({m_dateOperationId});
-        m_pending.remove(m_dateOperationId);
-        m_dateOperationId = 0;
+        m_pending.cancel(*m_graph, m_dateOperationId);
     }
     if (clearRows) m_tasks.replacePage({});
     if (clearRows) m_selectedSchedules.clear();
@@ -289,20 +289,22 @@ void CalendarController::loadSelectedDate(bool clearRows)
         return;
     }
     m_dateOperationId = operation.id.value;
-    m_pending.insert(operation.id.value, Action::SelectedDate);
+    const bool tracked = m_pending.track(operation, Action::SelectedDate);
+    Q_ASSERT(tracked);
+    if (!tracked) return;
     m_loading = true;
     m_summary = QStringLiteral("Loading tasks for %1").arg(m_selectedDateLabel);
     setError({});
     emit stateChanged();
-    if (!m_graph->submitStorage(operation, services::CalendarService::dateWithSchedules(
+    const auto submission = m_pending.submit(*m_graph, operation,
+        services::CalendarService::dateWithSchedules(
             QDate::fromString(m_selectedDate, Qt::ISODate),
-            m_releaseVisibilityLoaded && m_showGameReleases))) {
-        if (m_pending.remove(operation.id.value) > 0) {
-            m_dateOperationId = 0;
-            m_loading = false;
-            setError(QStringLiteral("Tasks for this date could not be loaded."));
-            emit stateChanged();
-        }
+            m_releaseVisibilityLoaded && m_showGameReleases));
+    if (submission == OperationRouter::Submission::Rejected) {
+        m_dateOperationId = 0;
+        m_loading = false;
+        setError(QStringLiteral("Tasks for this date could not be loaded."));
+        emit stateChanged();
     }
 }
 
@@ -314,9 +316,7 @@ void CalendarController::loadYearIndicators(bool clearExisting)
     }
     if (!m_ready || !m_pageVisible) return;
     if (m_yearOperationId != 0) {
-        m_graph->cancelOperation({m_yearOperationId});
-        m_pending.remove(m_yearOperationId);
-        m_yearOperationId = 0;
+        m_pending.cancel(*m_graph, m_yearOperationId);
         m_markersLoading = false;
     }
     const auto operation = m_graph->beginOperation(QStringLiteral("load calendar year markers"),
@@ -328,28 +328,29 @@ void CalendarController::loadYearIndicators(bool clearExisting)
         return;
     }
     m_yearOperationId = operation.id.value;
-    m_pending.insert(operation.id.value, Action::YearMarkers);
+    const bool tracked = m_pending.track(operation, Action::YearMarkers);
+    Q_ASSERT(tracked);
+    if (!tracked) return;
     m_markersLoading = true;
     m_markerErrorMessage.clear();
     emit stateChanged();
-    if (!m_graph->submitStorage(operation, services::CalendarService::year(
-            m_visibleYear, m_releaseVisibilityLoaded && m_showGameReleases))) {
-        if (m_pending.remove(operation.id.value) > 0) {
-            m_yearOperationId = 0;
-            m_markersLoading = false;
-            m_markerErrorMessage = QStringLiteral("Calendar activity markers could not be loaded.");
-            emit stateChanged();
-        }
+    const auto submission = m_pending.submit(*m_graph, operation,
+        services::CalendarService::year(
+            m_visibleYear, m_releaseVisibilityLoaded && m_showGameReleases));
+    if (submission == OperationRouter::Submission::Rejected) {
+        m_yearOperationId = 0;
+        m_markersLoading = false;
+        m_markerErrorMessage = QStringLiteral("Calendar activity markers could not be loaded.");
+        emit stateChanged();
     }
 }
 
 void CalendarController::onStorageFinished(quint64 operationId, const QVariantMap &values,
                                            domain::AppError error)
 {
-    const auto pending = m_pending.find(operationId);
-    if (pending == m_pending.end()) return;
-    const Action action = pending.value();
-    m_pending.erase(pending);
+    const auto pending = m_pending.retire(operationId);
+    if (!pending) return;
+    const Action action = pending->route;
 
     if (action == Action::LoadReleaseVisibility) {
         if (m_visibilityOperationId != operationId) return;

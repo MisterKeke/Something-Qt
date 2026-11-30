@@ -158,12 +158,14 @@ qt_add_executable(SomethingQt WIN32
     src/services/task_history_service.cpp
     src/services/application_command_service.cpp
     src/services/application_mutation_workflow.cpp
+    src/services/automation_action_dispatcher.cpp
     src/services/preferences_service.cpp
     src/services/scheduling_service.cpp
     src/services/weather_service.cpp
     src/services/wallpaper_asset_store.cpp
     src/services/wallpaper_service.cpp
     src/storage/repositories.cpp
+    src/storage/steam_price_repository.cpp
     src/storage/currency_favorites_repository.cpp
     src/storage/automation_repository.cpp
     src/storage/application_usage_repository.cpp
@@ -208,6 +210,7 @@ qt_add_qml_module(SomethingQt
         qml/components/AppTextField.qml
         qml/components/AppCard.qml
         qml/components/WeatherComparisonSection.qml
+        qml/components/SmartSchedulePreviewSection.qml
         qml/components/CursorTrail.qml
         qml/components/DashboardNewsCard.qml
         qml/components/DashboardRightRail.qml

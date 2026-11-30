@@ -6,9 +6,9 @@
 #include "../platform/desktop_applications_platform.h"
 #include "../services/application_mutation_workflow.h"
 #include "../services/application_usage_service.h"
+#include "../services/automation_action_dispatcher.h"
 #include "../services/automation_execution_service.h"
 #include "../services/bounded_worker_pool.h"
-#include "../services/setups_service.h"
 
 #include <QObject>
 #include <QHash>
@@ -122,7 +122,9 @@ private:
     void finishClaimAsSkipped(const QString &executionId,
         const domain::AutomationRule &rule, const domain::AutomationEvent &event,
         const QString &status, const QString &reason);
-    void executeAction(const services::AutomationExecutionService::ActionRequest &request);
+    void noteAutomatedLaunchTargets(
+        const services::AutomationExecutionService::ActionRequest &request,
+        const QVariantMap &targetValues, bool setup);
     void persistActionResult(
         const services::AutomationExecutionService::ActionResultRequest &request,
         services::AutomationExecutionService::PersistenceCompletion completed);
@@ -145,14 +147,12 @@ private:
     application::ApplicationServiceGraph *m_graph{nullptr};
     QPointer<services::ApplicationMutationWorkflow> m_mutations;
     QPointer<services::ApplicationUsageService> m_usage;
-    platform::DesktopApplicationsPlatform *m_desktopPlatform{nullptr};
-    QPointer<BackgroundController> m_background;
-    std::function<bool(const QUrl &)> m_openUrl;
     const domain::Clock *m_clock{nullptr};
     QHash<quint64, PendingOperation> m_operations;
     QHash<quint64, std::function<void(const QVariantMap &, domain::AppError)>> m_valueOperations;
     QHash<QString, domain::AutomationRule> m_rules;
     services::AutomationExecutionService m_executionService;
+    services::AutomationActionDispatcher m_actionDispatcher;
     QHash<QString, QDateTime> m_lastAttemptedByRule;
     QHash<QString, QPair<int, QDateTime>> m_automatedLaunchDepthByIdentity;
     QHash<QString, int> m_chainDepthBySession;

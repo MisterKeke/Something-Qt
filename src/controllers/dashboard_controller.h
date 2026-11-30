@@ -1,11 +1,11 @@
 #pragma once
 
 #include "../application/application_service_graph.h"
+#include "../application/storage_operation_router.h"
 #include "../domain/clock.h"
 #include "../models/dashboard_news_model.h"
 #include "../models/tasks_model.h"
 
-#include <QHash>
 #include <QObject>
 #include <QTimer>
 #include <QVariantMap>
@@ -63,6 +63,7 @@ signals:
 
 private:
     enum class Action { Today, Week, FavoriteNews };
+    using OperationRouter = application::StorageOperationRouter<Action>;
 
     void onLifecycleChanged(application::ApplicationLifecycle::State state);
     void onStorageFinished(quint64 operationId, const QVariantMap &values,
@@ -80,7 +81,7 @@ private:
     models::TasksModel m_weekTasks;
     models::DashboardNewsModel m_favoriteNews;
     QTimer m_clockTimer;
-    QHash<quint64, Action> m_pending;
+    OperationRouter m_pending;
     QDate m_observedLocalDate;
     QDate m_weekFrom;
     QDate m_weekThrough;

@@ -6,6 +6,7 @@
 #include <QFileInfo>
 #include <QPair>
 #include <QSet>
+#include <QSqlDriver>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QSqlRecord>

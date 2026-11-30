@@ -1,8 +1,6 @@
 #include "automation_controller.h"
 
 #include "../application/operation_coordinator.h"
-#include "../services/desktop_applications_service.h"
-#include "../services/setups_service.h"
 #include "../storage/repositories.h"
 #include "background_controller.h"
 
@@ -11,8 +9,6 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QPointer>
 #include <QThread>
 #include <QUuid>
@@ -21,24 +17,6 @@
 namespace something::controllers {
 namespace {
 using namespace something;
-
-QVariantMap appErrorValues(domain::AppError error, const QString &fallback)
-{
-    const QString message = error.isCancelled() ? QStringLiteral("Action canceled.")
-        : error.isError() ? (error.userMessage().isEmpty() ? fallback : error.userMessage())
-                          : QString();
-    return {{QStringLiteral("errorMessage"), message},
-            {QStringLiteral("status"), error.isCancelled() ? QStringLiteral("canceled")
-                : error.isError() ? QStringLiteral("failed") : QStringLiteral("succeeded")}};
-}
-
-QString safeTriggerTitle(const QString &trigger)
-{
-    if (trigger.startsWith(QStringLiteral("task."))) return QStringLiteral("Task");
-    if (trigger.startsWith(QStringLiteral("application."))) return QStringLiteral("Application");
-    if (trigger.startsWith(QStringLiteral("steam."))) return QStringLiteral("Steam");
-    return QStringLiteral("Schedule");
-}
 
 bool releaseDateChanged(const QVariantMap &before, const QVariantMap &after)
 {
@@ -66,25 +44,56 @@ AutomationController::AutomationController(
     BackgroundController *background, QObject *parent,
     std::function<bool(const QUrl &)> openUrl, const domain::Clock *clock)
     : QObject(parent), m_graph(graph), m_mutations(mutations), m_usage(usage),
-      m_desktopPlatform(desktopPlatform), m_background(background),
-      m_openUrl(openUrl ? std::move(openUrl) : [](const QUrl &url) {
-          return QDesktopServices::openUrl(url);
-      }), m_clock(clock)
+      m_clock(clock), m_actionDispatcher(&m_executionService)
 {
     Q_ASSERT(m_graph);
-    services::AutomationExecutionService::Ports executionPorts;
-    executionPorts.utcNow = [] {
-        return QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
-    };
-    executionPorts.mayContinue = [this](const domain::AutomationRule &rule) {
+    if (!openUrl) openUrl = [](const QUrl &url) { return QDesktopServices::openUrl(url); };
+
+    const auto mayContinue = [this](const domain::AutomationRule &rule) {
         const auto current = m_rules.constFind(rule.id);
         return !m_stopping && !m_paused && !m_profileMaintenance
             && current != m_rules.cend() && current->enabled
             && current->revision == rule.revision;
     };
+    services::AutomationActionDispatcher::Ports dispatchPorts;
+    dispatchPorts.desktopPlatform = desktopPlatform;
+    dispatchPorts.mayContinue = mayContinue;
+    dispatchPorts.openUrl = std::move(openUrl);
+    QPointer<BackgroundController> guardedBackground(background);
+    dispatchPorts.showNotification = [guardedBackground](const QString &title,
+                                                          const QString &message) {
+        services::AutomationActionDispatcher::NotificationPresentation presentation;
+        const quint64 previousSequence = guardedBackground
+            ? guardedBackground->notificationSequence() : 0;
+        presentation.shown = guardedBackground
+            && guardedBackground->showAutomationNotification(title, message);
+        presentation.queuedForInAppDelivery = presentation.shown && guardedBackground
+            && guardedBackground->notificationSequence() != previousSequence;
+        return presentation;
+    };
+    dispatchPorts.lookupTarget = [this](storage::StorageCommand command, QString purpose,
+        services::AutomationActionDispatcher::LookupCompletion completed) {
+        submitStorage(std::move(command), std::move(completed), std::move(purpose));
+    };
+    dispatchPorts.submitLaunch = [this](services::BoundedWorkerPool::ValueWork work,
+        QString purpose, services::AutomationActionDispatcher::ValueCompletion completed) {
+        submitValue(std::move(work), std::move(completed), std::move(purpose));
+    };
+    dispatchPorts.recordLaunchTargets = [this](
+        const services::AutomationActionDispatcher::ActionRequest &request,
+        const QVariantMap &targetValues, bool setup) {
+        noteAutomatedLaunchTargets(request, targetValues, setup);
+    };
+    m_actionDispatcher.setPorts(std::move(dispatchPorts));
+
+    services::AutomationExecutionService::Ports executionPorts;
+    executionPorts.utcNow = [] {
+        return QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+    };
+    executionPorts.mayContinue = mayContinue;
     executionPorts.executeAction = [this](
         const services::AutomationExecutionService::ActionRequest &request) {
-        executeAction(request);
+        m_actionDispatcher.dispatch(request);
     };
     executionPorts.saveActionResult = [this](
         const services::AutomationExecutionService::ActionResultRequest &request,
@@ -942,149 +951,27 @@ void AutomationController::finishClaimAsSkipped(const QString &executionId,
     Q_UNUSED(event);
 }
 
-void AutomationController::executeAction(
-    const services::AutomationExecutionService::ActionRequest &request)
+void AutomationController::noteAutomatedLaunchTargets(
+    const services::AutomationExecutionService::ActionRequest &request,
+    const QVariantMap &targetValues, bool setup)
 {
-    const domain::AutomationAction action = request.action;
-    auto complete = [this, request](QString status, QString errorMessage,
-                                    bool persistIfRetired = false) {
-        m_executionService.completeAction(request, std::move(status),
-                                           std::move(errorMessage), persistIfRetired);
+    const int nextDepth = request.event.chainDepth + 1;
+    const QDateTime expiry = QDateTime::currentDateTimeUtc().addSecs(120);
+    const auto recordPath = [this, nextDepth, &expiry](const QString &path) {
+        const QString identity = usageIdentityForPath(path);
+        if (identity.isEmpty()) return;
+        const auto previousDepth = m_automatedLaunchDepthByIdentity.value(identity);
+        m_automatedLaunchDepthByIdentity.insert(identity,
+            {qMax(nextDepth, previousDepth.first), expiry});
     };
-
-    if (action.type == QStringLiteral("show_notification")) {
-        bool valid = false;
-        const QString message = domain::AutomationRules::expandNotification(
-            action.message, request.event, &valid);
-        if (!valid) {
-            complete(QStringLiteral("failed"),
-                QStringLiteral("Notification contains a placeholder unavailable for this event."));
-            return;
-        }
-        const QString title = safeTriggerTitle(request.event.type);
-        const quint64 previousSequence = m_background ? m_background->notificationSequence() : 0;
-        const bool shown = m_background && m_background->showAutomationNotification(title, message);
-        const bool deferred = shown && m_background
-            && m_background->notificationSequence() != previousSequence;
-        complete(shown ? QStringLiteral("succeeded") : QStringLiteral("failed"),
-                 !shown ? QStringLiteral("Notification could not be displayed.")
-                     : deferred ? QStringLiteral("Queued for in-app delivery. Message: ")
-                         + message.left(900) : QString());
-        return;
+    if (setup) {
+        for (const QVariant &value : targetValues.value(QStringLiteral("applications")).toList())
+            recordPath(value.toMap().value(QStringLiteral("executablePath")).toString());
+    } else {
+        recordPath(targetValues.value(QStringLiteral("application")).toMap()
+            .value(QStringLiteral("executablePath")).toString());
     }
-    if (action.type == QStringLiteral("open_url")) {
-        const QUrl url(action.url, QUrl::StrictMode);
-        const bool opened = (url.scheme() == QStringLiteral("https")
-                || url.scheme() == QStringLiteral("http"))
-            && !url.host().isEmpty() && url.userName().isEmpty() && url.password().isEmpty()
-            && m_openUrl && m_openUrl(url);
-        complete(opened ? QStringLiteral("succeeded") : QStringLiteral("failed"),
-                 opened ? QString() : QStringLiteral("URL is invalid or could not be opened."));
-        return;
-    }
-
-    const bool setup = action.type == QStringLiteral("launch_setup");
-    if (action.type != QStringLiteral("launch_application") && !setup) {
-        complete(QStringLiteral("failed"), QStringLiteral("Unsupported action type."));
-        return;
-    }
-    const QString purpose = setup ? QStringLiteral("load automation setup target")
-                                  : QStringLiteral("load automation application target");
-    const storage::StorageCommand lookup = setup
-        ? services::SetupsService::launchData(action.targetId)
-        : services::DesktopApplicationsService::get(action.targetId);
-    submitStorage(lookup, [this, request, setup, complete]
-        (const QVariantMap &values, domain::AppError error) {
-        if (error.isError() || error.isCancelled()) {
-            const QString message = error.category() == domain::ErrorCategory::NotFound
-                ? (setup ? QStringLiteral("Selected Setup no longer exists.")
-                         : QStringLiteral("Target application not found."))
-                : (error.isCancelled() ? QStringLiteral("Action canceled.")
-                                       : QStringLiteral("Action target could not be loaded."));
-            // The former controller recorded this lookup outcome even if an
-            // earlier cancellation had already retired the active execution.
-            complete(error.isCancelled() ? QStringLiteral("canceled") : QStringLiteral("failed"),
-                     message, true);
-            return;
-        }
-        const auto execution = m_executionService.execution(request.executionId);
-        if (!execution) return;
-        const auto currentRule = m_rules.constFind(execution->rule.id);
-        if (m_stopping || m_paused || m_profileMaintenance || currentRule == m_rules.cend()
-            || !currentRule->enabled || currentRule->revision != execution->rule.revision) {
-            finishExecution(request.executionId, QStringLiteral("canceled"),
-                QStringLiteral("Rule was disabled, changed, or paused before the launch began."));
-            return;
-        }
-        const auto native = m_desktopPlatform;
-        const QVariantMap applicationRecord = values.value(QStringLiteral("application")).toMap();
-        const QVariantList setupApplications = values.value(QStringLiteral("applications")).toList();
-        const int nextDepth = execution->event.chainDepth + 1;
-        const QDateTime expiry = QDateTime::currentDateTimeUtc().addSecs(120);
-        if (setup) {
-            for (const QVariant &value : setupApplications) {
-                const QString identity = usageIdentityForPath(value.toMap()
-                    .value(QStringLiteral("executablePath")).toString());
-                if (identity.isEmpty()) continue;
-                const auto previousDepth = m_automatedLaunchDepthByIdentity.value(identity);
-                m_automatedLaunchDepthByIdentity.insert(identity,
-                    {qMax(nextDepth, previousDepth.first), expiry});
-            }
-        } else {
-            const QString identity = usageIdentityForPath(applicationRecord
-                .value(QStringLiteral("executablePath")).toString());
-            if (!identity.isEmpty()) {
-                const auto previousDepth = m_automatedLaunchDepthByIdentity.value(identity);
-                m_automatedLaunchDepthByIdentity.insert(identity,
-                    {qMax(nextDepth, previousDepth.first), expiry});
-            }
-        }
-        const auto cancellation = m_executionService.beginCancellableLaunch(request.executionId);
-        if (!cancellation) return;
-        const application::CancellationSource executionCancellation = *cancellation;
-        submitValue([setup, native, applicationRecord, setupApplications, executionCancellation]
-                    (const application::CancellationToken &token) {
-            services::BoundedWorkerPool::ValueResult result;
-            const application::CancellationToken executionToken = executionCancellation.token();
-            if (!setup) {
-                result.error = services::DesktopApplicationsService::launchSavedRecord(
-                    applicationRecord, native, token, &executionToken);
-                result.values = appErrorValues(result.error,
-                    QStringLiteral("Target application could not be launched."));
-                return result;
-            }
-            const auto summary = services::SetupsService::launchMembers(setupApplications,
-                token, executionCancellation, [native](const QVariantMap &record,
-                    const application::CancellationToken &appToken,
-                    const application::CancellationToken &userToken) {
-                    return services::DesktopApplicationsService::launchSavedRecord(
-                        record, native, appToken, &userToken);
-                });
-            const bool succeeded = !summary.cancelled && summary.attempted > 0
-                && summary.launched == summary.attempted;
-            result.values.insert(QStringLiteral("status"), summary.cancelled
-                ? QStringLiteral("canceled") : succeeded ? QStringLiteral("succeeded")
-                    : QStringLiteral("failed"));
-            if (summary.cancelled) result.error = domain::AppError::cancelled();
-            else if (!succeeded) result.error = domain::AppError(domain::ErrorCategory::Provider);
-            result.values.insert(QStringLiteral("attemptedApplications"), summary.attempted);
-            result.values.insert(QStringLiteral("launchedApplications"), summary.launched);
-            result.values.insert(QStringLiteral("errorMessage"), summary.cancelled
-                ? QStringLiteral("Setup launch canceled after starting %1 of %2 applications.")
-                      .arg(summary.launched).arg(setupApplications.size()) : succeeded ? QString()
-                    : QStringLiteral("Setup could not launch all saved applications."));
-            return result;
-        }, [this, request](const QVariantMap &result, domain::AppError launchError) {
-            if (!m_executionService.execution(request.executionId)) return;
-            QString status = result.value(QStringLiteral("status")).toString();
-            if (status.isEmpty()) status = launchError.isCancelled()
-                ? QStringLiteral("canceled") : QStringLiteral("failed");
-            m_executionService.completeAction(request, status,
-                result.value(QStringLiteral("errorMessage")).toString());
-        }, QStringLiteral("execute automation launch"));
-    }, purpose);
 }
-
 void AutomationController::persistActionResult(
     const services::AutomationExecutionService::ActionResultRequest &request,
     services::AutomationExecutionService::PersistenceCompletion completed)

@@ -158,18 +158,19 @@ void DashboardController::loadToday()
                                                     QStringLiteral("dashboard-today"));
     if (!operation.isValid()) return;
     m_todayOperationId = operation.id.value;
-    m_pending.insert(operation.id.value, Action::Today);
+    const bool tracked = m_pending.track(operation, Action::Today);
+    Q_ASSERT(tracked);
+    if (!tracked) return;
     m_todayLoading = true;
     m_todayError.clear();
     emit stateChanged();
-    if (!m_graph->submitStorage(operation, services::TaskService::dashboardToday(
-            m_clock->localDate(), true, false))) {
-        if (m_pending.remove(operation.id.value)) {
-            m_todayOperationId = 0;
-            m_todayLoading = false;
-            m_todayError = QStringLiteral("Today's tasks could not be loaded.");
-            emit stateChanged();
-        }
+    const auto submission = m_pending.submit(*m_graph, operation,
+        services::TaskService::dashboardToday(m_clock->localDate(), true, false));
+    if (submission == OperationRouter::Submission::Rejected) {
+        m_todayOperationId = 0;
+        m_todayLoading = false;
+        m_todayError = QStringLiteral("Today's tasks could not be loaded.");
+        emit stateChanged();
     }
 }
 
@@ -181,18 +182,19 @@ void DashboardController::loadWeek()
                                                     QStringLiteral("dashboard-week"));
     if (!operation.isValid()) return;
     m_weekOperationId = operation.id.value;
-    m_pending.insert(operation.id.value, Action::Week);
+    const bool tracked = m_pending.track(operation, Action::Week);
+    Q_ASSERT(tracked);
+    if (!tracked) return;
     m_weekLoading = true;
     m_weekError.clear();
     emit stateChanged();
-    if (!m_graph->submitStorage(operation, services::TaskService::dashboardWeek(
-            m_clock->localDate(), false, false))) {
-        if (m_pending.remove(operation.id.value)) {
-            m_weekOperationId = 0;
-            m_weekLoading = false;
-            m_weekError = QStringLiteral("This week's tasks could not be loaded.");
-            emit stateChanged();
-        }
+    const auto submission = m_pending.submit(*m_graph, operation,
+        services::TaskService::dashboardWeek(m_clock->localDate(), false, false));
+    if (submission == OperationRouter::Submission::Rejected) {
+        m_weekOperationId = 0;
+        m_weekLoading = false;
+        m_weekError = QStringLiteral("This week's tasks could not be loaded.");
+        emit stateChanged();
     }
 }
 
@@ -204,17 +206,19 @@ void DashboardController::loadFavoriteNews()
                                                     QStringLiteral("dashboard-favorite-news"));
     if (!operation.isValid()) return;
     m_favoriteNewsOperationId = operation.id.value;
-    m_pending.insert(operation.id.value, Action::FavoriteNews);
+    const bool tracked = m_pending.track(operation, Action::FavoriteNews);
+    Q_ASSERT(tracked);
+    if (!tracked) return;
     m_favoriteNewsLoading = true;
     m_favoriteNewsError.clear();
     emit stateChanged();
-    if (!m_graph->submitStorage(operation, services::DashboardService::recentFavoriteNews())) {
-        if (m_pending.remove(operation.id.value)) {
-            m_favoriteNewsOperationId = 0;
-            m_favoriteNewsLoading = false;
-            m_favoriteNewsError = QStringLiteral("Saved favorite updates could not be loaded.");
-            emit stateChanged();
-        }
+    const auto submission = m_pending.submit(*m_graph, operation,
+        services::DashboardService::recentFavoriteNews());
+    if (submission == OperationRouter::Submission::Rejected) {
+        m_favoriteNewsOperationId = 0;
+        m_favoriteNewsLoading = false;
+        m_favoriteNewsError = QStringLiteral("Saved favorite updates could not be loaded.");
+        emit stateChanged();
     }
 }
 
@@ -238,10 +242,9 @@ void DashboardController::onStorageFinished(quint64 operationId,
                                              const QVariantMap &values,
                                              domain::AppError error)
 {
-    const auto found = m_pending.find(operationId);
-    if (found == m_pending.end()) return;
-    const Action action = found.value();
-    m_pending.erase(found);
+    const auto pending = m_pending.retire(operationId);
+    if (!pending) return;
+    const Action action = pending->route;
     if (action == Action::Today) {
         if (m_todayOperationId == operationId) m_todayOperationId = 0;
         m_todayLoading = false;
@@ -290,10 +293,7 @@ void DashboardController::onStorageFinished(quint64 operationId,
 
 void DashboardController::cancelOperation(quint64 &operationId)
 {
-    if (operationId == 0) return;
-    m_graph->cancelOperation({operationId});
-    m_pending.remove(operationId);
-    operationId = 0;
+    m_pending.cancel(*m_graph, operationId);
 }
 
 } // namespace something::controllers

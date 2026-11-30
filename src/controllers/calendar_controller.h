@@ -1,11 +1,11 @@
 #pragma once
 
 #include "../application/application_service_graph.h"
+#include "../application/storage_operation_router.h"
 #include "../domain/clock.h"
 #include "../models/calendar_months_model.h"
 #include "../models/tasks_model.h"
 
-#include <QHash>
 #include <QObject>
 #include <QTimer>
 #include <QVariantMap>
@@ -78,6 +78,7 @@ signals:
 private:
     enum class Action { SelectedDate, YearMarkers, LoadReleaseVisibility,
                         SaveReleaseVisibility };
+    using OperationRouter = application::StorageOperationRouter<Action>;
     void onLifecycleChanged(application::ApplicationLifecycle::State state);
     void updateCalendarModel();
     void updateLabels();
@@ -93,7 +94,7 @@ private:
     models::CalendarMonthsModel m_months;
     models::TasksModel m_tasks;
     QTimer m_clockTimer;
-    QHash<quint64, Action> m_pending;
+    OperationRouter m_pending;
     QVariantMap m_dateMarkers;
     QVariantMap m_selectedSchedules;
     QVariantList m_selectedReleaseEvents;

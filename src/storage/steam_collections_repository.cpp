@@ -6,6 +6,7 @@
 #include "../domain/steam_game_catalog.h"
 
 #include <QSet>
+#include <QSqlDriver>
 #include <QSqlQuery>
 #include <QThread>
 

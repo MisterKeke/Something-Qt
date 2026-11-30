@@ -3,6 +3,7 @@
 set(CMAKE_AUTORCC ON)
 add_library(SomethingQtTestRepositories STATIC
     ../src/storage/repositories.cpp
+    ../src/storage/steam_price_repository.cpp
     ../src/storage/currency_favorites_repository.cpp
     ../src/storage/universal_search_repository.cpp
     ../src/storage/steam_collections_repository.cpp
@@ -693,6 +694,7 @@ add_executable(SomethingQtAutomationUsageControllerIntegrationTests
     ../src/providers/provider_policy.cpp
     ../src/providers/provider_response_cache.cpp
     ../src/services/application_mutation_workflow.cpp
+    ../src/services/automation_action_dispatcher.cpp
     ../src/services/application_usage_service.cpp
     ../src/services/automation_execution_service.cpp
     ../src/services/bounded_worker_pool.cpp
