@@ -1,3 +1,6 @@
+#include "application/application_service_graph.h"
+#include "controllers/calendar_controller.h"
+#include "controllers/dashboard_controller.h"
 #include "domain/clock.h"
 #include "domain/task_date_rules.h"
 #include "models/calendar_months_model.h"
@@ -7,9 +10,12 @@
 #include "storage/schema_migrator.h"
 
 #include <QDateTime>
+#include <QScopeGuard>
+#include <QSemaphore>
 #include <QTimeZone>
 #include <QSignalSpy>
 #include <QSqlDatabase>
+#include <QTemporaryDir>
 #include <QTime>
 #include <QUuid>
 #include <QVariantList>
@@ -22,6 +28,8 @@ using namespace something;
 
 namespace {
 
+using OperationState = application::OperationCoordinator::State;
+
 class FixedClock final : public domain::Clock {
 public:
     FixedClock(QDateTime instantUtc, QTimeZone zone)
@@ -31,6 +39,7 @@ public:
 
     QDateTime nowUtc() const override { return m_instantUtc; }
     QTimeZone localTimeZone() const override { return m_zone; }
+    void advanceOneDay() { m_instantUtc = m_instantUtc.addDays(1); }
 
 private:
     QDateTime m_instantUtc;
@@ -66,6 +75,24 @@ void closeDatabase(QSqlDatabase *database, const QString &connectionName)
     QSqlDatabase::removeDatabase(connectionName);
 }
 
+bool seedControllerTasks(application::ApplicationServiceGraph &graph, const QDate &firstDay)
+{
+    const auto operation = graph.beginOperation(QStringLiteral("seed calendar and dashboard tasks"));
+    if (!operation.isValid()) return false;
+    QSignalSpy finished(&graph, &application::ApplicationServiceGraph::storageOperationFinished);
+    if (!graph.submitStorage(operation, [firstDay](storage::StorageRepositories &repositories,
+                                                   const std::function<bool()> &) {
+        const auto first = repositories.tasks.create(taskInput(QStringLiteral("First day"),
+            firstDay.toString(Qt::ISODate)));
+        if (!first.succeeded()) return storage::StorageReply{{}, {}, first.error};
+        const auto second = repositories.tasks.create(taskInput(QStringLiteral("Second day"),
+            firstDay.addDays(1).toString(Qt::ISODate)));
+        return storage::StorageReply{{}, {}, second.error};
+    })) return false;
+    return (finished.count() != 0 || finished.wait(5000))
+        && !finished.constFirst().at(2).value<domain::AppError>().isError();
+}
+
 } // namespace
 
 class CalendarDashboardTest final : public QObject {
@@ -79,6 +106,9 @@ private slots:
     void calendarQueryIncludesCompletedTasksAndFetchesAllPages();
     void dashboardQueriesUseTodayAndConfiguredWeekBuckets();
     void calendarMutationSyncUsesTargetedModelRows();
+    void calendarSelectionSupersededBeforeSubmission();
+    void dashboardTodaySupersededBeforeSubmission();
+    void synchronousStorageRejectionsCompleteOnce();
 };
 
 void CalendarDashboardTest::injectedClockUsesExplicitLocalZoneForDateOnlyTasks()
@@ -309,6 +339,177 @@ void CalendarDashboardTest::calendarMutationSyncUsesTargetedModelRows()
     QCOMPARE(inserted.size(), 1);
     QCOMPARE(tasks.taskAt(0)->id, qint64(3));
     QCOMPARE(resets.size(), 0);
+}
+
+void CalendarDashboardTest::calendarSelectionSupersededBeforeSubmission()
+{
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    application::ApplicationServiceGraph graph(QStringLiteral("calendar-reentrant"), temporary.path());
+    graph.start();
+    QTRY_COMPARE(graph.lifecycle().state(), application::ApplicationLifecycle::State::Running);
+    const QDate firstDay(2026, 10, 19);
+    QVERIFY(seedControllerTasks(graph, firstDay));
+    FixedClock clock(QDateTime(firstDay, QTime(12, 0), QTimeZone::utc()), QTimeZone::utc());
+    controllers::CalendarController calendar(&graph, &clock);
+    QTRY_VERIFY(calendar.releaseVisibilityLoaded());
+    QCOMPARE(graph.operations().activeCount(), 0);
+
+    QSignalSpy finished(&graph.operations(), &application::OperationCoordinator::operationFinished);
+    QSignalSpy replies(&graph, &application::ApplicationServiceGraph::storageOperationFinished);
+    QSignalSpy resets(calendar.tasks(), &QAbstractItemModel::modelReset);
+    const QString replacementDate = firstDay.addDays(1).toString(Qt::ISODate);
+    bool replaced = false;
+    qsizetype finishedDuringReplacement = 0;
+    connect(&calendar, &controllers::CalendarController::stateChanged, this, [&] {
+        if (!calendar.loading() || replaced) return;
+        replaced = true;
+        calendar.selectDate(replacementDate);
+        finishedDuringReplacement = finished.count();
+    });
+
+    calendar.selectDate(firstDay.toString(Qt::ISODate));
+    QVERIFY(replaced);
+    QCOMPARE(finishedDuringReplacement, 1);
+    QCOMPARE(finished.count(), 1);
+    QCOMPARE(finished.constFirst().at(1).value<OperationState>(), OperationState::Cancelled);
+    QVERIFY(finished.constFirst().at(2).value<domain::AppError>().isCancelled());
+    QCOMPARE(graph.operations().activeCount(), 1);
+    QVERIFY(calendar.loading());
+    QVERIFY(calendar.errorMessage().isEmpty());
+    QCOMPARE(calendar.selectedDate(), replacementDate);
+    QCOMPARE(calendar.tasks()->count(), 0);
+
+    QTRY_VERIFY(!calendar.loading());
+    QCOMPARE(graph.operations().activeCount(), 0);
+    QCOMPARE(finished.count(), 2);
+    QCOMPARE(finished.constLast().at(1).value<OperationState>(), OperationState::Succeeded);
+    QVERIFY(finished.constFirst().at(0) != finished.constLast().at(0));
+    QCOMPARE(replies.count(), 1);
+    QCOMPARE(replies.constFirst().at(0), finished.constLast().at(0));
+    QCOMPARE(resets.count(), 1);
+    QVERIFY(calendar.errorMessage().isEmpty());
+    QCOMPARE(calendar.tasks()->count(), 1);
+    QCOMPARE(calendar.tasks()->taskAt(0)->title, QStringLiteral("Second day"));
+}
+
+void CalendarDashboardTest::dashboardTodaySupersededBeforeSubmission()
+{
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    application::ApplicationServiceGraph graph(QStringLiteral("dashboard-reentrant"), temporary.path());
+    graph.start();
+    QTRY_COMPARE(graph.lifecycle().state(), application::ApplicationLifecycle::State::Running);
+    const QDate firstDay(2026, 10, 19);
+    QVERIFY(seedControllerTasks(graph, firstDay));
+    FixedClock clock(QDateTime(firstDay, QTime(12, 0), QTimeZone::utc()), QTimeZone::utc());
+    controllers::DashboardController dashboard(&graph, &clock);
+    QTRY_COMPARE(graph.operations().activeCount(), 0);
+    QCOMPARE(dashboard.todayTasks()->count(), 1);
+    QCOMPARE(dashboard.todayTasks()->taskAt(0)->title, QStringLiteral("First day"));
+    const qint64 firstTaskId = dashboard.todayTasks()->taskAt(0)->id;
+
+    QSignalSpy finished(&graph.operations(), &application::OperationCoordinator::operationFinished);
+    QSignalSpy replies(&graph, &application::ApplicationServiceGraph::storageOperationFinished);
+    QSignalSpy resets(dashboard.todayTasks(), &QAbstractItemModel::modelReset);
+    bool replaced = false;
+    qsizetype finishedDuringReplacement = 0;
+    connect(&dashboard, &controllers::DashboardController::stateChanged, this, [&] {
+        if (!dashboard.todayLoading() || replaced) return;
+        replaced = true;
+        clock.advanceOneDay();
+        dashboard.onTaskMutation(firstTaskId, {}, true);
+        finishedDuringReplacement = finished.count();
+    });
+
+    dashboard.onTaskMutation(firstTaskId, {}, true);
+    QVERIFY(replaced);
+    QCOMPARE(finishedDuringReplacement, 1);
+    QCOMPARE(finished.count(), 1);
+    QCOMPARE(finished.constFirst().at(1).value<OperationState>(), OperationState::Cancelled);
+    QVERIFY(finished.constFirst().at(2).value<domain::AppError>().isCancelled());
+    QCOMPARE(graph.operations().activeCount(), 1);
+    QVERIFY(dashboard.todayLoading());
+    QVERIFY(dashboard.todayError().isEmpty());
+    QCOMPARE(dashboard.todayTasks()->count(), 1);
+    QCOMPARE(dashboard.todayTasks()->taskAt(0)->title, QStringLiteral("First day"));
+
+    QTRY_VERIFY(!dashboard.todayLoading());
+    QCOMPARE(graph.operations().activeCount(), 0);
+    QCOMPARE(finished.count(), 2);
+    QCOMPARE(finished.constLast().at(1).value<OperationState>(), OperationState::Succeeded);
+    QVERIFY(finished.constFirst().at(0) != finished.constLast().at(0));
+    QCOMPARE(replies.count(), 1);
+    QCOMPARE(replies.constFirst().at(0), finished.constLast().at(0));
+    QCOMPARE(resets.count(), 1);
+    QVERIFY(dashboard.todayError().isEmpty());
+    QCOMPARE(dashboard.todayTasks()->count(), 1);
+    QCOMPARE(dashboard.todayTasks()->taskAt(0)->title, QStringLiteral("Second day"));
+}
+
+void CalendarDashboardTest::synchronousStorageRejectionsCompleteOnce()
+{
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    QSemaphore storageGate;
+    application::ApplicationServiceGraph graph(QStringLiteral("synchronous-storage-rejection"),
+                                              temporary.path());
+    graph.start();
+    QTRY_COMPARE(graph.lifecycle().state(), application::ApplicationLifecycle::State::Running);
+    const QDate day(2026, 10, 19);
+    FixedClock clock(QDateTime(day, QTime(12, 0), QTimeZone::utc()), QTimeZone::utc());
+    controllers::CalendarController calendar(&graph, &clock);
+    controllers::DashboardController dashboard(&graph, &clock);
+    QTRY_COMPARE(graph.operations().activeCount(), 0);
+
+    auto releaseStorage = qScopeGuard([&] { storageGate.release(); });
+    const auto blocker = graph.beginOperation(QStringLiteral("hold storage queue"));
+    QVERIFY(graph.submitStorage(blocker, [&storageGate](storage::StorageRepositories &,
+                                                       const std::function<bool()> &) {
+        storageGate.acquire();
+        return storage::StorageReply{};
+    }));
+    const int queueSize = storage::StorageWorker::maximumPendingOperations();
+    for (int i = 1; i < queueSize; ++i) {
+        const auto filler = graph.beginOperation(QStringLiteral("fill storage queue"));
+        QVERIFY(graph.submitStorage(filler, [](storage::StorageRepositories &,
+                                               const std::function<bool()> &) {
+            return storage::StorageReply{};
+        }));
+    }
+
+    QSignalSpy finished(&graph.operations(), &application::OperationCoordinator::operationFinished);
+    QSignalSpy replies(&graph, &application::ApplicationServiceGraph::storageOperationFinished);
+    QSignalSpy calendarState(&calendar, &controllers::CalendarController::stateChanged);
+    QSignalSpy dashboardState(&dashboard, &controllers::DashboardController::stateChanged);
+    calendar.selectDate(day.toString(Qt::ISODate));
+    dashboard.reloadFavoriteNews();
+
+    QCOMPARE(finished.count(), 2);
+    QCOMPARE(replies.count(), 2);
+    for (qsizetype i = 0; i < finished.count(); ++i) {
+        QCOMPARE(finished.at(i).at(0), replies.at(i).at(0));
+        QCOMPARE(finished.at(i).at(1).value<OperationState>(), OperationState::Failed);
+        QCOMPARE(replies.at(i).at(2).value<domain::AppError>().category(), domain::ErrorCategory::Busy);
+    }
+    QVERIFY(finished.constFirst().at(0) != finished.constLast().at(0));
+    QCOMPARE(calendarState.count(), 3); // start, storage rejection, and selection notification
+    QCOMPARE(dashboardState.count(), 2); // start and storage rejection
+    QVERIFY(!calendar.loading());
+    QVERIFY(!dashboard.favoriteNewsLoading());
+    const QString expectedError = domain::AppError(domain::ErrorCategory::Busy).userMessage();
+    QCOMPARE(calendar.errorMessage(), expectedError);
+    QCOMPARE(dashboard.favoriteNewsError(), expectedError);
+    QCOMPARE(calendar.tasks()->count(), 0);
+    QCOMPARE(dashboard.favoriteNews()->rowCount(), 0);
+
+    storageGate.release();
+    releaseStorage.dismiss();
+    QTRY_COMPARE(graph.operations().activeCount(), 0);
+    QCOMPARE(finished.count(), queueSize + 2);
+    QCOMPARE(replies.count(), queueSize + 2);
+    QCOMPARE(calendarState.count(), 3);
+    QCOMPARE(dashboardState.count(), 2);
 }
 
 QTEST_GUILESS_MAIN(CalendarDashboardTest)

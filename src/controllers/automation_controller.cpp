@@ -421,13 +421,16 @@ void AutomationController::prepareShutdown()
 void AutomationController::maybeFinishShutdownPreparation()
 {
     if (!m_shutdownPreparing || m_shutdownPreparationReported
-        || m_claimsPending > 0 || m_shutdownStatusWrites > 0
+        || m_claimsPending > 0 || m_shutdownStatusWrites > 0 || m_pendingActionResultWrites > 0
         || m_executionService.hasActiveExecutions()) return;
     m_shutdownPreparationReported = true;
-    emit shutdownPreparationFinished(!m_shutdownPersistenceFailed,
-        m_shutdownPersistenceFailed
-            ? QStringLiteral("One or more automation execution statuses could not be saved.")
-            : QString());
+    QString diagnostic;
+    if (m_shutdownStatusWritesFailed) {
+        diagnostic = QStringLiteral("One or more automation execution statuses could not be saved.");
+    } else if (m_shutdownActionResultsFailed) {
+        diagnostic = QStringLiteral("One or more automation action results could not be saved.");
+    }
+    emit shutdownPreparationFinished(diagnostic.isEmpty(), diagnostic);
 }
 
 void AutomationController::loadHistory(const QString &ruleId, const QString &status,
@@ -833,7 +836,7 @@ void AutomationController::claimExecution(AdmissionCandidate candidate)
                 return storage::StorageReply{};
             }, [this](const QVariantMap &, domain::AppError saveError) {
                 --m_shutdownStatusWrites;
-                if (saveError.isError()) m_shutdownPersistenceFailed = true;
+                if (saveError.isError()) m_shutdownStatusWritesFailed = true;
                 maybeFinishShutdownPreparation();
             }, QStringLiteral("cancel unstarted automation on shutdown"), true);
             maybeFinishShutdownPreparation();
@@ -976,12 +979,14 @@ void AutomationController::persistActionResult(
     const services::AutomationExecutionService::ActionResultRequest &request,
     services::AutomationExecutionService::PersistenceCompletion completed)
 {
+    if (m_stopping && !m_shutdownPreparing) return;
     const QString executionId = request.action.executionId;
     const domain::AutomationAction action = request.action.action;
     const QString startedAt = request.action.startedAtUtc;
     const QString finishedAt = request.finishedAtUtc;
     const QString status = request.status;
     const QString errorMessage = request.errorMessage;
+    ++m_pendingActionResultWrites;
     submitStorage([executionId, action, startedAt, finishedAt, status, errorMessage]
         (storage::StorageRepositories &repositories, const std::function<bool()> &cancelled) {
         if (cancelled()) return storage::StorageReply{{}, {}, domain::AppError::cancelled()};
@@ -989,9 +994,13 @@ void AutomationController::persistActionResult(
             executionId, action, startedAt, finishedAt, status, errorMessage);
         if (!saved.succeeded()) return storage::StorageReply{{}, {}, saved.error};
         return storage::StorageReply{};
-    }, [completed = std::move(completed)]
+    }, [this, completed = std::move(completed)]
        (const QVariantMap &, domain::AppError error) {
+        // Cancellation can retire the execution while this write is pending.
+        if (m_shutdownPreparing && error.isError()) m_shutdownActionResultsFailed = true;
         if (completed) completed(error);
+        --m_pendingActionResultWrites;
+        maybeFinishShutdownPreparation();
     }, QStringLiteral("save automation action result"), m_shutdownPreparing);
 }
 
@@ -1024,7 +1033,7 @@ void AutomationController::persistExecutionFinish(
         trackShutdownWrite](const QVariantMap &, domain::AppError error) {
         if (trackShutdownWrite) {
             --m_shutdownStatusWrites;
-            if (error.isError()) m_shutdownPersistenceFailed = true;
+            if (error.isError()) m_shutdownStatusWritesFailed = true;
         }
         const QString visibleError = error.isError()
             ? QStringLiteral("Execution finished, but its result could not be saved.")

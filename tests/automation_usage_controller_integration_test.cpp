@@ -10,6 +10,7 @@
 #include <QMutex>
 #include <QMutexLocker>
 #include <QScopeGuard>
+#include <QSemaphore>
 #include <QSignalSpy>
 #include <QSqlDatabase>
 #include <QSqlQuery>
@@ -209,6 +210,8 @@ private slots:
     void scheduledStartupAndMissedSlotsAreNotReplayed();
     void productionSchedulerSequencesActionsAndPersistsHistory();
     void synchronousActionOutcomeIsRecordedBeforeShutdownDrain();
+    void shutdownWaitsForPendingActionHistory_data();
+    void shutdownWaitsForPendingActionHistory();
     void missingLaunchTargetIsRecordedAsFailed();
     void setupPauseStopsBetweenMembersAndKeepsStartedLaunch();
     void taskCompletionWaitsForTheLatestRuleReload();
@@ -393,6 +396,124 @@ void AutomationUsageControllerIntegrationTest::synchronousActionOutcomeIsRecorde
 
     graph.shutdown();
     QTRY_VERIFY_WITH_TIMEOUT(graph.isShutdownComplete(), 5000);
+}
+
+void AutomationUsageControllerIntegrationTest::shutdownWaitsForPendingActionHistory_data()
+{
+    QTest::addColumn<bool>("failActionWrite");
+    QTest::newRow("action-history-fails") << true;
+    QTest::newRow("action-history-succeeds") << false;
+}
+
+void AutomationUsageControllerIntegrationTest::shutdownWaitsForPendingActionHistory()
+{
+    QFETCH(bool, failActionWrite);
+    QTemporaryDir temporary;
+    QVERIFY(temporary.isValid());
+    QSemaphore storageGate;
+    application::ApplicationServiceGraph graph(QStringLiteral("automation-pending-history"),
+                                               temporary.path());
+    graph.start();
+    QTRY_VERIFY_WITH_TIMEOUT(
+        graph.lifecycle().state() == application::ApplicationLifecycle::State::Running, 5000);
+
+    const QString firstUrl = QStringLiteral("https://attempted.example/");
+    auto rule = urlRule(QStringLiteral("pending-history-rule"),
+                        QStringLiteral("task.completed"), firstUrl);
+    domain::AutomationAction nextAction;
+    nextAction.id = QStringLiteral("next-action");
+    nextAction.type = QStringLiteral("open_url");
+    nextAction.url = QStringLiteral("https://must-not-run.example/");
+    nextAction.order = 1;
+    rule.actions.push_back(nextAction);
+    QVERIFY(seedRule(graph, rule));
+
+    const QString connectionName = QStringLiteral("automation-action-history-fixture");
+    const auto removeConnection = qScopeGuard([&] { QSqlDatabase::removeDatabase(connectionName); });
+    auto database = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connectionName);
+    database.setDatabaseName(graph.profileDirectory() + QStringLiteral("/something.sqlite"));
+    QVERIFY(database.open());
+    QSqlQuery fixture(database);
+    if (failActionWrite) {
+        QVERIFY(fixture.exec(QStringLiteral(
+            "CREATE TRIGGER reject_action_history BEFORE INSERT ON automation_action_results "
+            "BEGIN SELECT RAISE(ABORT,'fixture'); END")));
+        fixture.finish();
+    }
+
+    QStringList opened;
+    quint64 blockerId = 0;
+    controllers::AutomationController controller(&graph, nullptr, nullptr, nullptr, nullptr,
+        nullptr, [&](const QUrl &url) {
+            opened.push_back(url.toString());
+            if (opened.size() == 1) {
+                // Submit the blocker before the dispatcher queues the action result.
+                const auto blocker = graph.beginOperation(QStringLiteral("hold action history write"));
+                if (graph.submitStorage(blocker, [&storageGate](storage::StorageRepositories &,
+                                                                 const std::function<bool()> &) {
+                    storageGate.acquire();
+                    return storage::StorageReply{};
+                })) blockerId = blocker.id.value;
+            }
+            return true;
+        });
+    QTRY_VERIFY_WITH_TIMEOUT(controller.ready(), 5000);
+    QCOMPARE(graph.operations().activeCount(), 0);
+    auto releaseStorage = qScopeGuard([&] { storageGate.release(); });
+    QSignalSpy execution(&controller, &controllers::AutomationController::executionChanged);
+    QSignalSpy prepared(&controller, &controllers::AutomationController::shutdownPreparationFinished);
+
+    controller.onTaskCompletionCommitted(QStringLiteral("task:completed:77:revision:2"),
+        {{QStringLiteral("id"), 77}, {QStringLiteral("title"), QStringLiteral("Shutdown task")},
+         {QStringLiteral("priority"), QStringLiteral("medium")},
+         {QStringLiteral("tags"), QStringList{}}, {QStringLiteral("dueDate"), QString()},
+         {QStringLiteral("completed"), true},
+         {QStringLiteral("completedAtUtc"), QStringLiteral("2026-06-15T09:00:00.000Z")}},
+        false, true);
+
+    QTRY_COMPARE_WITH_TIMEOUT(opened.size(), 1, 5000);
+    QVERIFY(blockerId != 0);
+    QCOMPARE(graph.operations().activeCount(), 2); // blocker and action-history write
+    QCOMPARE(execution.count(), 1);
+    QCOMPARE(execution.constFirst().at(1).toString(), QStringLiteral("running"));
+    QSignalSpy writes(&graph, &application::ApplicationServiceGraph::storageOperationFinished);
+    controller.prepareShutdown();
+    controller.prepareShutdown();
+    QCOMPARE(prepared.count(), 0);
+
+    storageGate.release();
+    releaseStorage.dismiss();
+    QTRY_COMPARE_WITH_TIMEOUT(prepared.count(), 1, 5000);
+    QCOMPARE(prepared.constFirst().at(0).toBool(), !failActionWrite);
+    QCOMPARE(prepared.constFirst().at(1).toString(), failActionWrite
+        ? QStringLiteral("One or more automation action results could not be saved.") : QString());
+    QCOMPARE(writes.count(), 3);
+    QCOMPARE(writes.at(0).at(0).toULongLong(), blockerId);
+    QCOMPARE(writes.at(1).at(2).value<domain::AppError>().category(), failActionWrite
+        ? domain::ErrorCategory::Storage : domain::ErrorCategory::None);
+    QCOMPARE(writes.at(2).at(2).value<domain::AppError>().category(), domain::ErrorCategory::None);
+    QCOMPARE(execution.count(), 2);
+    QCOMPARE(execution.constLast().at(1).toString(), QStringLiteral("canceled"));
+    QCOMPARE(opened, QStringList{firstUrl});
+    QCOMPARE(graph.operations().activeCount(), 0);
+
+    QVERIFY(fixture.exec(QStringLiteral(
+        "SELECT e.status, (SELECT COUNT(*) FROM automation_action_results a "
+        "WHERE a.execution_id=e.execution_id) FROM automation_executions e "
+        "WHERE e.rule_id='pending-history-rule'")));
+    QVERIFY(fixture.next());
+    QCOMPARE(fixture.value(0).toString(), QStringLiteral("canceled"));
+    QCOMPARE(fixture.value(1).toInt(), failActionWrite ? 0 : 1);
+    QVERIFY(!fixture.next());
+    fixture.finish();
+    database.close();
+
+    controller.prepareShutdown();
+    graph.shutdown();
+    QTRY_VERIFY_WITH_TIMEOUT(graph.isShutdownComplete(), 5000);
+    QCOMPARE(prepared.count(), 1);
+    QCOMPARE(execution.count(), 2);
+    QCOMPARE(opened, QStringList{firstUrl});
 }
 
 void AutomationUsageControllerIntegrationTest::missingLaunchTargetIsRecordedAsFailed()

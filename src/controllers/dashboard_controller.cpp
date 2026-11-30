@@ -166,7 +166,8 @@ void DashboardController::loadToday()
     emit stateChanged();
     const auto submission = m_pending.submit(*m_graph, operation,
         services::TaskService::dashboardToday(m_clock->localDate(), true, false));
-    if (submission == OperationRouter::Submission::Rejected) {
+    if (submission == OperationRouter::Submission::Rejected
+        && m_todayOperationId == operation.id.value) {
         m_todayOperationId = 0;
         m_todayLoading = false;
         m_todayError = QStringLiteral("Today's tasks could not be loaded.");
@@ -190,7 +191,8 @@ void DashboardController::loadWeek()
     emit stateChanged();
     const auto submission = m_pending.submit(*m_graph, operation,
         services::TaskService::dashboardWeek(m_clock->localDate(), false, false));
-    if (submission == OperationRouter::Submission::Rejected) {
+    if (submission == OperationRouter::Submission::Rejected
+        && m_weekOperationId == operation.id.value) {
         m_weekOperationId = 0;
         m_weekLoading = false;
         m_weekError = QStringLiteral("This week's tasks could not be loaded.");
@@ -214,7 +216,8 @@ void DashboardController::loadFavoriteNews()
     emit stateChanged();
     const auto submission = m_pending.submit(*m_graph, operation,
         services::DashboardService::recentFavoriteNews());
-    if (submission == OperationRouter::Submission::Rejected) {
+    if (submission == OperationRouter::Submission::Rejected
+        && m_favoriteNewsOperationId == operation.id.value) {
         m_favoriteNewsOperationId = 0;
         m_favoriteNewsLoading = false;
         m_favoriteNewsError = QStringLiteral("Saved favorite updates could not be loaded.");
@@ -246,7 +249,8 @@ void DashboardController::onStorageFinished(quint64 operationId,
     if (!pending) return;
     const Action action = pending->route;
     if (action == Action::Today) {
-        if (m_todayOperationId == operationId) m_todayOperationId = 0;
+        if (m_todayOperationId != operationId) return;
+        m_todayOperationId = 0;
         m_todayLoading = false;
         if (error.isError()) {
             m_todayError = error.userMessage();
@@ -258,7 +262,8 @@ void DashboardController::onStorageFinished(quint64 operationId,
             m_todayError.clear();
         }
     } else if (action == Action::Week) {
-        if (m_weekOperationId == operationId) m_weekOperationId = 0;
+        if (m_weekOperationId != operationId) return;
+        m_weekOperationId = 0;
         m_weekLoading = false;
         if (error.isError()) {
             m_weekError = error.userMessage();
@@ -277,7 +282,8 @@ void DashboardController::onStorageFinished(quint64 operationId,
             m_weekError.clear();
         }
     } else {
-        if (m_favoriteNewsOperationId == operationId) m_favoriteNewsOperationId = 0;
+        if (m_favoriteNewsOperationId != operationId) return;
+        m_favoriteNewsOperationId = 0;
         m_favoriteNewsLoading = false;
         if (error.isError()) {
             m_favoriteNewsError = error.userMessage();

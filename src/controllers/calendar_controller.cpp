@@ -300,7 +300,8 @@ void CalendarController::loadSelectedDate(bool clearRows)
         services::CalendarService::dateWithSchedules(
             QDate::fromString(m_selectedDate, Qt::ISODate),
             m_releaseVisibilityLoaded && m_showGameReleases));
-    if (submission == OperationRouter::Submission::Rejected) {
+    if (submission == OperationRouter::Submission::Rejected
+        && m_dateOperationId == operation.id.value) {
         m_dateOperationId = 0;
         m_loading = false;
         setError(QStringLiteral("Tasks for this date could not be loaded."));
@@ -337,7 +338,8 @@ void CalendarController::loadYearIndicators(bool clearExisting)
     const auto submission = m_pending.submit(*m_graph, operation,
         services::CalendarService::year(
             m_visibleYear, m_releaseVisibilityLoaded && m_showGameReleases));
-    if (submission == OperationRouter::Submission::Rejected) {
+    if (submission == OperationRouter::Submission::Rejected
+        && m_yearOperationId == operation.id.value) {
         m_yearOperationId = 0;
         m_markersLoading = false;
         m_markerErrorMessage = QStringLiteral("Calendar activity markers could not be loaded.");

@@ -17,9 +17,10 @@ public:
     struct Pending final {
         OperationContext operation;
         Route route;
+        bool submissionStarted{false};
     };
 
-    enum class Submission { Accepted, Rejected, RepliedBeforeReturn };
+    enum class Submission { Accepted, Rejected, RepliedBeforeReturn, Superseded };
 
     bool track(const OperationContext &operation, Route route)
     {
@@ -31,7 +32,10 @@ public:
     Submission submit(ApplicationServiceGraph &graph, const OperationContext &operation,
                       storage::StorageCommand command)
     {
-        Q_ASSERT(operation.isValid() && m_pending.contains(operation.id.value));
+        Q_ASSERT(operation.isValid());
+        auto pending = m_pending.find(operation.id.value);
+        if (pending == m_pending.end()) return Submission::Superseded;
+        pending->submissionStarted = true;
         if (graph.submitStorage(operation, std::move(command))) return Submission::Accepted;
 
         // Some graph rejections publish storageOperationFinished synchronously.
@@ -53,9 +57,13 @@ public:
     void cancel(ApplicationServiceGraph &graph, quint64 &operationId)
     {
         if (operationId == 0) return;
-        graph.cancelOperation({operationId});
-        retire(operationId);
-        operationId = 0;
+        const OperationId id{std::exchange(operationId, quint64{0})};
+        const auto pending = retire(id.value);
+        graph.cancelOperation(id);
+        // An operation retired during the starting notification has no worker
+        // reply to finish it. Once submission starts, the graph owns completion.
+        if (pending && !pending->submissionStarted)
+            graph.completeOperation(id, domain::AppError::cancelled());
     }
 
 private:

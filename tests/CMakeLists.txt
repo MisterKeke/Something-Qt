@@ -253,20 +253,41 @@ add_test(NAME SomethingQtTaskModelTests COMMAND SomethingQtTaskModelTests
 
 add_executable(SomethingQtCalendarDashboardTests
     calendar_dashboard_test.cpp
+    ../src/application/application_lifecycle.cpp
+    ../src/application/application_service_graph.cpp
+    ../src/application/capability_registry.cpp
+    ../src/application/operation_coordinator.cpp
+    ../src/controllers/calendar_controller.cpp
+    ../src/controllers/dashboard_controller.cpp
     ../src/domain/app_error.cpp
+    ../src/domain/favorite_rules.cpp
     ../src/domain/task_date_rules.cpp
     ../src/domain/task_rules.cpp
     ../src/models/calendar_months_model.cpp
+    ../src/models/dashboard_news_model.cpp
     ../src/models/tasks_model.cpp
+    ../src/platform/profile_instance_lock.cpp
+    ../src/providers/network_worker.cpp
+    ../src/providers/provider_policy.cpp
+    ../src/providers/provider_response_cache.cpp
+    ../src/services/bounded_worker_pool.cpp
+    ../src/services/calendar_service.cpp
+    ../src/services/dashboard_service.cpp
+    ../src/services/favorites_service.cpp
+    ../src/services/preferences_service.cpp
+    ../src/services/steam_artwork_store.cpp
+    ../src/services/steam_release_service.cpp
     ../src/services/task_service.cpp
     ../src/domain/task_history.cpp
     ../src/domain/task_scheduling.cpp
     ../src/storage/schema_migrator.cpp
+    ../src/storage/storage_worker.cpp
 )
 target_include_directories(SomethingQtCalendarDashboardTests PRIVATE ../src)
 target_link_libraries(SomethingQtCalendarDashboardTests PRIVATE
     Qt6::Core
     Qt6::Gui
+    Qt6::Network
     Qt6::Sql
     Qt6::Test
 )

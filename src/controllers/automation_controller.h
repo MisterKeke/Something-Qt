@@ -180,10 +180,12 @@ private:
     qint64 m_overdueTaskId{0};
     int m_claimsPending{0};
     int m_shutdownStatusWrites{0};
+    int m_pendingActionResultWrites{0};
     quint64 m_historyRequestGeneration{0};
     bool m_shutdownPreparing{false};
     bool m_shutdownPreparationReported{false};
-    bool m_shutdownPersistenceFailed{false};
+    bool m_shutdownStatusWritesFailed{false};
+    bool m_shutdownActionResultsFailed{false};
     bool m_admissionRetryScheduled{false};
     bool m_rulesReloadPending{false};
     bool m_ruleReloadAgain{false};
