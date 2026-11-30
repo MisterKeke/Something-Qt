@@ -3,7 +3,22 @@
 set(CMAKE_AUTORCC ON)
 add_library(SomethingQtTestRepositories STATIC
     ../src/storage/repositories.cpp
+    ../src/storage/desktop_applications_repository.cpp
+    ../src/storage/setups_repository.cpp
+    ../src/storage/wallpapers_repository.cpp
+    ../src/storage/preferences_repository.cpp
+    ../src/storage/weather_repository.cpp
+    ../src/storage/weather_comparison_repository.cpp
+    ../src/storage/favorites_repository.cpp
+    ../src/storage/favorite_news_repository.cpp
+    ../src/storage/task_repository.cpp
+    ../src/storage/task_automation_repository.cpp
+    ../src/storage/scheduling_repository.cpp
+    ../src/storage/task_history_repository.cpp
+    ../src/storage/steam_game_catalog_repository.cpp
     ../src/storage/steam_price_repository.cpp
+    ../src/storage/steam_release_repository.cpp
+    ../src/storage/steam_game_updates_repository.cpp
     ../src/storage/currency_favorites_repository.cpp
     ../src/storage/universal_search_repository.cpp
     ../src/storage/steam_collections_repository.cpp

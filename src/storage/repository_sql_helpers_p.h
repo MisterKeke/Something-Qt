@@ -63,4 +63,19 @@ inline QVariant nullableString(const QString &value)
     return value.isEmpty() ? QVariant() : QVariant(value);
 }
 
+// A default QString is SQL NULL, not the empty text required by optional
+// NOT NULL columns. Nullable columns continue to use nullableString instead.
+inline QString sqlText(const QString &value)
+{
+    return value.isNull() ? QStringLiteral("") : value;
+}
+
+inline QString sqlContainsPattern(QString value)
+{
+    value.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+    value.replace(QLatin1Char('%'), QStringLiteral("\\%"));
+    value.replace(QLatin1Char('_'), QStringLiteral("\\_"));
+    return QStringLiteral("%") + value + QStringLiteral("%");
+}
+
 } // namespace something::storage::repository_detail
