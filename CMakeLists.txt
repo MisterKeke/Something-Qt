@@ -137,6 +137,7 @@ qt_add_executable(SomethingQt WIN32
     src/providers/steam_news_provider.cpp
     src/services/bounded_worker_pool.cpp
     src/services/application_usage_service.cpp
+    src/services/automation_execution_service.cpp
     src/services/calendar_service.cpp
     src/services/dashboard_service.cpp
     src/services/desktop_app_icon_store.cpp
@@ -167,6 +168,8 @@ qt_add_executable(SomethingQt WIN32
     src/storage/automation_repository.cpp
     src/storage/application_usage_repository.cpp
     src/storage/data_import_repository.cpp
+    src/storage/universal_search_repository.cpp
+    src/storage/steam_collections_repository.cpp
     src/storage/schema_migrator.cpp
     src/storage/storage_worker.cpp
     src/models/tasks_model.cpp

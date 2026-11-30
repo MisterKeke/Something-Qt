@@ -72,6 +72,30 @@ AutomationController::AutomationController(
       }), m_clock(clock)
 {
     Q_ASSERT(m_graph);
+    services::AutomationExecutionService::Ports executionPorts;
+    executionPorts.utcNow = [] {
+        return QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+    };
+    executionPorts.mayContinue = [this](const domain::AutomationRule &rule) {
+        const auto current = m_rules.constFind(rule.id);
+        return !m_stopping && !m_paused && !m_profileMaintenance
+            && current != m_rules.cend() && current->enabled
+            && current->revision == rule.revision;
+    };
+    executionPorts.executeAction = [this](
+        const services::AutomationExecutionService::ActionRequest &request) {
+        executeAction(request);
+    };
+    executionPorts.saveActionResult = [this](
+        const services::AutomationExecutionService::ActionResultRequest &request,
+        services::AutomationExecutionService::PersistenceCompletion completed) {
+        persistActionResult(request, std::move(completed));
+    };
+    executionPorts.saveExecutionFinish = [this](
+        const services::AutomationExecutionService::FinishRequest &request) {
+        persistExecutionFinish(request);
+    };
+    m_executionService.setPorts(std::move(executionPorts));
     m_profileMaintenance = m_graph->isProfileMaintenance();
     connect(m_graph, &application::ApplicationServiceGraph::storageOperationFinished,
             this, &AutomationController::onStorageFinished);
@@ -230,12 +254,12 @@ void AutomationController::reload()
         }
         m_rulesReloadPending = false;
         QStringList staleExecutions;
-        for (auto it = m_running.cbegin(); it != m_running.cend(); ++it) {
-            if (it->stopping) continue;
-            const auto rule = m_rules.constFind(it->rule.id);
+        for (const auto &execution : m_executionService.executions()) {
+            if (execution.stopping) continue;
+            const auto rule = m_rules.constFind(execution.rule.id);
             if (m_paused || rule == m_rules.cend() || !rule->enabled
-                || rule->revision != it->rule.revision)
-                staleExecutions.push_back(it.key());
+                || rule->revision != execution.rule.revision)
+                staleExecutions.push_back(execution.executionId);
         }
         for (const QString &executionId : staleExecutions)
             finishExecution(executionId, QStringLiteral("canceled"),
@@ -275,9 +299,10 @@ void AutomationController::saveRule(QVariantMap map, qint64 expectedRevision)
             const bool enabled = rule.enabled;
             m_rules.insert(id, std::move(rule));
             QStringList staleExecutions;
-            for (auto it = m_running.cbegin(); it != m_running.cend(); ++it) {
-                if (it->rule.id == id && (!enabled || it->rule.revision != revision))
-                    staleExecutions.push_back(it.key());
+            for (const auto &execution : m_executionService.executions()) {
+                if (execution.rule.id == id
+                    && (!enabled || execution.rule.revision != revision))
+                    staleExecutions.push_back(execution.executionId);
             }
             for (const QString &executionId : staleExecutions)
                 finishExecution(executionId, QStringLiteral("canceled"),
@@ -302,13 +327,10 @@ void AutomationController::deleteRule(const QString &ruleId)
         if (error.isError()) m_errorMessage = QStringLiteral("The automation rule could not be deleted.");
         else {
             m_rules.remove(ruleId);
-            for (auto it = m_running.begin(); it != m_running.end();) {
-                if (it->rule.id == ruleId) {
-                    const QString executionId = it.key();
-                    ++it;
-                    finishExecution(executionId, QStringLiteral("canceled"),
+            for (const auto &execution : m_executionService.executions()) {
+                if (execution.rule.id == ruleId)
+                    finishExecution(execution.executionId, QStringLiteral("canceled"),
                                     QStringLiteral("The rule was deleted before completion."));
-                } else ++it;
             }
             emit ruleDeleted(ruleId);
         }
@@ -360,7 +382,7 @@ void AutomationController::setPaused(bool paused)
             m_paused = paused;
             m_errorMessage.clear();
             if (paused) {
-                const QStringList running = m_running.keys();
+                const QStringList running = m_executionService.executionIds();
                 for (const QString &executionId : running)
                     finishExecution(executionId, QStringLiteral("canceled"),
                                     QStringLiteral("Automations were paused."));
@@ -380,7 +402,7 @@ void AutomationController::prepareShutdown()
     m_pendingClaimKeys.clear();
     m_waitingForRules.clear();
     m_waitingForRulesIds.clear();
-    const QStringList executionIds = m_running.keys();
+    const QStringList executionIds = m_executionService.executionIds();
     for (const QString &executionId : executionIds)
         finishExecution(executionId, QStringLiteral("canceled"),
                         QStringLiteral("Application is shutting down."));
@@ -390,7 +412,8 @@ void AutomationController::prepareShutdown()
 void AutomationController::maybeFinishShutdownPreparation()
 {
     if (!m_shutdownPreparing || m_shutdownPreparationReported
-        || m_claimsPending > 0 || m_shutdownStatusWrites > 0 || !m_running.isEmpty()) return;
+        || m_claimsPending > 0 || m_shutdownStatusWrites > 0
+        || m_executionService.hasActiveExecutions()) return;
     m_shutdownPreparationReported = true;
     emit shutdownPreparationFinished(!m_shutdownPersistenceFailed,
         m_shutdownPersistenceFailed
@@ -697,7 +720,7 @@ void AutomationController::onProfileMaintenanceChanged(bool active)
     m_profileMaintenance = active;
     if (active) {
         m_tickTimer.stop();
-        const QStringList running = m_running.keys();
+        const QStringList running = m_executionService.executionIds();
         for (const QString &executionId : running)
             finishExecution(executionId, QStringLiteral("canceled"),
                 QStringLiteral("Profile maintenance began before the action completed."));
@@ -835,7 +858,7 @@ void AutomationController::claimExecution(AdmissionCandidate candidate)
             blockedReason = QStringLiteral("Rule cooldown is active.");
         else if (event.chainDepth >= 5)
             blockedReason = QStringLiteral("Automation chain depth limit reached.");
-        else if (m_running.size() + m_claimsPending >= 100)
+        else if (m_executionService.activeCount() + m_claimsPending >= 100)
             blockedReason = QStringLiteral("Maximum pending automation executions reached.");
         while (!m_executionRateWindow.isEmpty()
                && m_executionRateWindow.head().secsTo(now) >= 60)
@@ -853,11 +876,9 @@ void AutomationController::claimExecution(AdmissionCandidate candidate)
         auto currentRule = m_rules.find(rule.id);
         if (currentRule != m_rules.end())
             currentRule->lastExecutionRequestedAtUtc = now.toString(Qt::ISODateWithMs);
-        RunningExecution running;
-        running.rule = rule;
-        running.event = event;
-        running.executionId = executionId;
-        m_running.insert(executionId, std::move(running));
+        const bool executionStarted = m_executionService.start(executionId, rule, event);
+        Q_ASSERT(executionStarted);
+        Q_UNUSED(executionStarted);
         const QString startedAt = utcNow();
         submitStorage([executionId, startedAt](storage::StorageRepositories &repositories,
                         const std::function<bool()> &cancelled) {
@@ -870,17 +891,18 @@ void AutomationController::claimExecution(AdmissionCandidate candidate)
             if (updateError.isError()) finishExecution(executionId, QStringLiteral("failed"),
                 QStringLiteral("Execution could not be started in history."));
             else {
-                const auto it = m_running.find(executionId);
-                if (it == m_running.end()) return;
-                auto rule = m_rules.find(it->rule.id);
+                const auto execution = m_executionService.execution(executionId);
+                if (!execution) return;
+                auto rule = m_rules.find(execution->rule.id);
                 if (rule != m_rules.end()) {
                     rule->lastExecutionAtUtc = startedAt;
                     rule->lastExecutionStatus = QStringLiteral("running");
                     rule->lastExecutionError.clear();
                 }
-                emit executionChanged(it->rule.sourceTaskId, QStringLiteral("running"), {}, startedAt);
+                emit executionChanged(execution->rule.sourceTaskId,
+                                      QStringLiteral("running"), {}, startedAt);
                 emit stateChanged();
-                runNextAction(executionId);
+                m_executionService.runNextAction(executionId);
             }
         }, QStringLiteral("start automation execution"));
         pumpAdmissionQueue();
@@ -920,71 +942,26 @@ void AutomationController::finishClaimAsSkipped(const QString &executionId,
     Q_UNUSED(event);
 }
 
-void AutomationController::runNextAction(const QString &executionId)
+void AutomationController::executeAction(
+    const services::AutomationExecutionService::ActionRequest &request)
 {
-    auto it = m_running.find(executionId);
-    if (it == m_running.end()) return;
-    if (it->stopping) {
-        finishExecution(executionId,
-            it->requestedFinalStatus.isEmpty() ? QStringLiteral("canceled") : it->requestedFinalStatus,
-            it->requestedFinalError);
-        return;
-    }
-    const auto currentRule = m_rules.constFind(it->rule.id);
-    if (m_stopping || m_paused || m_profileMaintenance
-        || currentRule == m_rules.cend() || !currentRule->enabled
-        || currentRule->revision != it->rule.revision) {
-        finishExecution(executionId, QStringLiteral("canceled"),
-            QStringLiteral("Rule was disabled, changed, or paused before the action ran."));
-        return;
-    }
-    while (it->nextAction < it->rule.actions.size()
-           && !it->rule.actions.at(it->nextAction).enabled) {
-        const auto action = it->rule.actions.at(it->nextAction++);
-        const QString timestamp = utcNow();
-        recordAction(executionId, action, timestamp, QStringLiteral("skipped"),
-                     QStringLiteral("Action is disabled."), true);
-        return;
-    }
-    if (it->nextAction >= it->rule.actions.size()) {
-        finishExecution(executionId, QStringLiteral("succeeded"));
-        return;
-    }
-    const int delay = it->rule.actions.at(it->nextAction).delayMs;
-    if (delay > 0) {
-        QTimer::singleShot(delay, this, [this, executionId] { executeCurrentAction(executionId); });
-    } else {
-        executeCurrentAction(executionId);
-    }
-}
-
-void AutomationController::executeCurrentAction(const QString &executionId)
-{
-    auto it = m_running.find(executionId);
-    if (it == m_running.end()) return;
-    const auto currentRule = m_rules.constFind(it->rule.id);
-    if (it->stopping || m_stopping || m_paused || m_profileMaintenance
-        || currentRule == m_rules.cend() || !currentRule->enabled
-        || currentRule->revision != it->rule.revision) {
-        finishExecution(executionId, QStringLiteral("canceled"),
-            QStringLiteral("Execution was canceled before the delayed action ran."));
-        return;
-    }
-    const domain::AutomationAction action = it->rule.actions.at(it->nextAction++);
-    const QString actionStartedAt = utcNow();
-    it->actionStartedAtUtc = actionStartedAt;
-    auto complete = [this, executionId, action, actionStartedAt]
-        (QString status, QString errorMessage) {
-        recordAction(executionId, action, actionStartedAt, std::move(status),
-                     std::move(errorMessage), true);
+    const domain::AutomationAction action = request.action;
+    auto complete = [this, request](QString status, QString errorMessage,
+                                    bool persistIfRetired = false) {
+        m_executionService.completeAction(request, std::move(status),
+                                           std::move(errorMessage), persistIfRetired);
     };
 
     if (action.type == QStringLiteral("show_notification")) {
         bool valid = false;
         const QString message = domain::AutomationRules::expandNotification(
-            action.message, it->event, &valid);
-        if (!valid) { complete(QStringLiteral("failed"), QStringLiteral("Notification contains a placeholder unavailable for this event.")); return; }
-        const QString title = safeTriggerTitle(it->event.type);
+            action.message, request.event, &valid);
+        if (!valid) {
+            complete(QStringLiteral("failed"),
+                QStringLiteral("Notification contains a placeholder unavailable for this event."));
+            return;
+        }
+        const QString title = safeTriggerTitle(request.event.type);
         const quint64 previousSequence = m_background ? m_background->notificationSequence() : 0;
         const bool shown = m_background && m_background->showAutomationNotification(title, message);
         const bool deferred = shown && m_background
@@ -997,7 +974,8 @@ void AutomationController::executeCurrentAction(const QString &executionId)
     }
     if (action.type == QStringLiteral("open_url")) {
         const QUrl url(action.url, QUrl::StrictMode);
-        const bool opened = (url.scheme() == QStringLiteral("https") || url.scheme() == QStringLiteral("http"))
+        const bool opened = (url.scheme() == QStringLiteral("https")
+                || url.scheme() == QStringLiteral("http"))
             && !url.host().isEmpty() && url.userName().isEmpty() && url.password().isEmpty()
             && m_openUrl && m_openUrl(url);
         complete(opened ? QStringLiteral("succeeded") : QStringLiteral("failed"),
@@ -1015,7 +993,7 @@ void AutomationController::executeCurrentAction(const QString &executionId)
     const storage::StorageCommand lookup = setup
         ? services::SetupsService::launchData(action.targetId)
         : services::DesktopApplicationsService::get(action.targetId);
-    submitStorage(lookup, [this, executionId, setup, action, actionStartedAt]
+    submitStorage(lookup, [this, request, setup, complete]
         (const QVariantMap &values, domain::AppError error) {
         if (error.isError() || error.isCancelled()) {
             const QString message = error.category() == domain::ErrorCategory::NotFound
@@ -1023,23 +1001,24 @@ void AutomationController::executeCurrentAction(const QString &executionId)
                          : QStringLiteral("Target application not found."))
                 : (error.isCancelled() ? QStringLiteral("Action canceled.")
                                        : QStringLiteral("Action target could not be loaded."));
-            recordAction(executionId, action, actionStartedAt,
-                         error.isCancelled() ? QStringLiteral("canceled") : QStringLiteral("failed"),
-                         message, true);
+            // The former controller recorded this lookup outcome even if an
+            // earlier cancellation had already retired the active execution.
+            complete(error.isCancelled() ? QStringLiteral("canceled") : QStringLiteral("failed"),
+                     message, true);
+            return;
+        }
+        const auto execution = m_executionService.execution(request.executionId);
+        if (!execution) return;
+        const auto currentRule = m_rules.constFind(execution->rule.id);
+        if (m_stopping || m_paused || m_profileMaintenance || currentRule == m_rules.cend()
+            || !currentRule->enabled || currentRule->revision != execution->rule.revision) {
+            finishExecution(request.executionId, QStringLiteral("canceled"),
+                QStringLiteral("Rule was disabled, changed, or paused before the launch began."));
             return;
         }
         const auto native = m_desktopPlatform;
         const QVariantMap applicationRecord = values.value(QStringLiteral("application")).toMap();
         const QVariantList setupApplications = values.value(QStringLiteral("applications")).toList();
-        auto execution = m_running.constFind(executionId);
-        if (execution == m_running.cend()) return;
-        const auto currentRule = m_rules.constFind(execution->rule.id);
-        if (m_stopping || m_paused || m_profileMaintenance || currentRule == m_rules.cend()
-            || !currentRule->enabled || currentRule->revision != execution->rule.revision) {
-            finishExecution(executionId, QStringLiteral("canceled"),
-                QStringLiteral("Rule was disabled, changed, or paused before the launch began."));
-            return;
-        }
         const int nextDepth = execution->event.chainDepth + 1;
         const QDateTime expiry = QDateTime::currentDateTimeUtc().addSecs(120);
         if (setup) {
@@ -1060,11 +1039,9 @@ void AutomationController::executeCurrentAction(const QString &executionId)
                     {qMax(nextDepth, previousDepth.first), expiry});
             }
         }
-        auto launchExecution = m_running.find(executionId);
-        if (launchExecution == m_running.end()) return;
-        launchExecution->launchInFlight = true;
-        const application::CancellationSource executionCancellation =
-            launchExecution->launchCancellation;
+        const auto cancellation = m_executionService.beginCancellableLaunch(request.executionId);
+        if (!cancellation) return;
+        const application::CancellationSource executionCancellation = *cancellation;
         submitValue([setup, native, applicationRecord, setupApplications, executionCancellation]
                     (const application::CancellationToken &token) {
             services::BoundedWorkerPool::ValueResult result;
@@ -1072,7 +1049,8 @@ void AutomationController::executeCurrentAction(const QString &executionId)
             if (!setup) {
                 result.error = services::DesktopApplicationsService::launchSavedRecord(
                     applicationRecord, native, token, &executionToken);
-                result.values = appErrorValues(result.error, QStringLiteral("Target application could not be launched."));
+                result.values = appErrorValues(result.error,
+                    QStringLiteral("Target application could not be launched."));
                 return result;
             }
             const auto summary = services::SetupsService::launchMembers(setupApplications,
@@ -1096,25 +1074,27 @@ void AutomationController::executeCurrentAction(const QString &executionId)
                       .arg(summary.launched).arg(setupApplications.size()) : succeeded ? QString()
                     : QStringLiteral("Setup could not launch all saved applications."));
             return result;
-        }, [this, executionId, action, actionStartedAt]
-            (const QVariantMap &result, domain::AppError launchError) {
-            auto execution = m_running.find(executionId);
-            if (execution == m_running.end()) return;
-            execution->launchInFlight = false;
+        }, [this, request](const QVariantMap &result, domain::AppError launchError) {
+            if (!m_executionService.execution(request.executionId)) return;
             QString status = result.value(QStringLiteral("status")).toString();
             if (status.isEmpty()) status = launchError.isCancelled()
                 ? QStringLiteral("canceled") : QStringLiteral("failed");
-            recordAction(executionId, action, actionStartedAt, status,
-                result.value(QStringLiteral("errorMessage")).toString(), true);
+            m_executionService.completeAction(request, status,
+                result.value(QStringLiteral("errorMessage")).toString());
         }, QStringLiteral("execute automation launch"));
     }, purpose);
 }
 
-void AutomationController::recordAction(const QString &executionId,
-    const domain::AutomationAction &action, const QString &startedAt,
-    QString status, QString errorMessage, bool continueSequence)
+void AutomationController::persistActionResult(
+    const services::AutomationExecutionService::ActionResultRequest &request,
+    services::AutomationExecutionService::PersistenceCompletion completed)
 {
-    const QString finishedAt = utcNow();
+    const QString executionId = request.action.executionId;
+    const domain::AutomationAction action = request.action.action;
+    const QString startedAt = request.action.startedAtUtc;
+    const QString finishedAt = request.finishedAtUtc;
+    const QString status = request.status;
+    const QString errorMessage = request.errorMessage;
     submitStorage([executionId, action, startedAt, finishedAt, status, errorMessage]
         (storage::StorageRepositories &repositories, const std::function<bool()> &cancelled) {
         if (cancelled()) return storage::StorageReply{{}, {}, domain::AppError::cancelled()};
@@ -1122,45 +1102,22 @@ void AutomationController::recordAction(const QString &executionId,
             executionId, action, startedAt, finishedAt, status, errorMessage);
         if (!saved.succeeded()) return storage::StorageReply{{}, {}, saved.error};
         return storage::StorageReply{};
-    }, [this, executionId, status, errorMessage, finishedAt, continueSequence]
+    }, [completed = std::move(completed)]
        (const QVariantMap &, domain::AppError error) {
-        auto it = m_running.find(executionId);
-        if (it == m_running.end()) return;
-        if (error.isError()) {
-            finishExecution(executionId, QStringLiteral("failed"),
-                            QStringLiteral("Action result could not be saved."));
-            return;
-        }
-        if (status != QStringLiteral("succeeded") && status != QStringLiteral("skipped")) {
-            finishExecution(executionId, status, errorMessage);
-            return;
-        }
-        if (continueSequence) runNextAction(executionId);
+        if (completed) completed(error);
     }, QStringLiteral("save automation action result"), m_shutdownPreparing);
 }
 
-void AutomationController::finishExecution(const QString &executionId,
-    QString status, QString errorMessage)
+void AutomationController::persistExecutionFinish(
+    const services::AutomationExecutionService::FinishRequest &request)
 {
-    auto it = m_running.find(executionId);
-    if (it == m_running.end()) return;
-    if (it->launchInFlight && status == QStringLiteral("canceled")) {
-        it->stopping = true;
-        it->requestedFinalStatus = std::move(status);
-        it->requestedFinalError = std::move(errorMessage);
-        it->launchCancellation.requestCancellation();
-        return;
-    }
-    if (it->stopping && !it->requestedFinalStatus.isEmpty()) {
-        status = it->requestedFinalStatus;
-        errorMessage = it->requestedFinalError;
-    }
-    const QString ruleId = it->rule.id;
-    const qint64 taskId = it->rule.sourceTaskId;
-    const QString finishedAt = utcNow();
-    const QString eventId = it->event.id;
-    it->launchCancellation.requestCancellation();
-    m_running.erase(it);
+    const QString executionId = request.executionId;
+    const QString ruleId = request.rule.id;
+    const qint64 taskId = request.rule.sourceTaskId;
+    const QString eventId = request.event.id;
+    const QString status = request.status;
+    const QString errorMessage = request.errorMessage;
+    const QString finishedAt = request.finishedAtUtc;
     auto rule = m_rules.find(ruleId);
     if (rule != m_rules.end()) {
         rule->lastExecutionAtUtc = finishedAt;
@@ -1177,14 +1134,14 @@ void AutomationController::finishExecution(const QString &executionId,
         if (!saved.succeeded()) return storage::StorageReply{{}, {}, saved.error};
         return storage::StorageReply{};
     }, [this, ruleId, taskId, eventId, status, errorMessage, finishedAt,
-        trackShutdownWrite]
-       (const QVariantMap &, domain::AppError error) {
+        trackShutdownWrite](const QVariantMap &, domain::AppError error) {
         if (trackShutdownWrite) {
             --m_shutdownStatusWrites;
             if (error.isError()) m_shutdownPersistenceFailed = true;
         }
         const QString visibleError = error.isError()
-            ? QStringLiteral("Execution finished, but its result could not be saved.") : errorMessage;
+            ? QStringLiteral("Execution finished, but its result could not be saved.")
+            : errorMessage;
         const QString visibleStatus = error.isError() ? QStringLiteral("failed") : status;
         if (error.isError()) {
             auto current = m_rules.find(ruleId);
@@ -1202,6 +1159,13 @@ void AutomationController::finishExecution(const QString &executionId,
         Q_UNUSED(eventId);
         maybeFinishShutdownPreparation();
     }, QStringLiteral("finish automation execution"), trackShutdownWrite);
+}
+
+void AutomationController::finishExecution(const QString &executionId,
+    QString status, QString errorMessage)
+{
+    m_executionService.requestFinish(executionId, std::move(status),
+                                     std::move(errorMessage));
 }
 
 void AutomationController::scheduleTick()

@@ -6,6 +6,7 @@
 #include "../platform/desktop_applications_platform.h"
 #include "../services/application_mutation_workflow.h"
 #include "../services/application_usage_service.h"
+#include "../services/automation_execution_service.h"
 #include "../services/bounded_worker_pool.h"
 #include "../services/setups_service.h"
 
@@ -90,18 +91,6 @@ private:
         application::OperationContext operation;
         std::function<void(const QVariantMap &, domain::AppError)> completed;
     };
-    struct RunningExecution final {
-        domain::AutomationRule rule;
-        domain::AutomationEvent event;
-        QString executionId;
-        int nextAction{0};
-        QString actionStartedAtUtc;
-        bool stopping{false};
-        bool launchInFlight{false};
-        application::CancellationSource launchCancellation;
-        QString requestedFinalStatus;
-        QString requestedFinalError;
-    };
     struct AdmissionCandidate final {
         QString key;
         domain::AutomationRule rule;
@@ -133,11 +122,12 @@ private:
     void finishClaimAsSkipped(const QString &executionId,
         const domain::AutomationRule &rule, const domain::AutomationEvent &event,
         const QString &status, const QString &reason);
-    void runNextAction(const QString &executionId);
-    void executeCurrentAction(const QString &executionId);
-    void recordAction(const QString &executionId, const domain::AutomationAction &action,
-                     const QString &startedAt, QString status, QString errorMessage,
-                     bool continueSequence);
+    void executeAction(const services::AutomationExecutionService::ActionRequest &request);
+    void persistActionResult(
+        const services::AutomationExecutionService::ActionResultRequest &request,
+        services::AutomationExecutionService::PersistenceCompletion completed);
+    void persistExecutionFinish(
+        const services::AutomationExecutionService::FinishRequest &request);
     void finishExecution(const QString &executionId, QString status, QString errorMessage = {});
     void scheduleTick();
     void maybeFinishShutdownPreparation();
@@ -162,7 +152,7 @@ private:
     QHash<quint64, PendingOperation> m_operations;
     QHash<quint64, std::function<void(const QVariantMap &, domain::AppError)>> m_valueOperations;
     QHash<QString, domain::AutomationRule> m_rules;
-    QHash<QString, RunningExecution> m_running;
+    services::AutomationExecutionService m_executionService;
     QHash<QString, QDateTime> m_lastAttemptedByRule;
     QHash<QString, QPair<int, QDateTime>> m_automatedLaunchDepthByIdentity;
     QHash<QString, int> m_chainDepthBySession;

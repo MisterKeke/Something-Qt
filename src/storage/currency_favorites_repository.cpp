@@ -1,4 +1,5 @@
 #include "repositories.h"
+#include "repository_sql_helpers_p.h"
 
 #include <QRegularExpression>
 #include <QSqlDriver>
@@ -8,32 +9,9 @@
 
 namespace something::storage {
 namespace {
-
-template<typename T>
-RepositoryResult<T> failure(domain::ErrorCategory category)
-{
-    RepositoryResult<T> result;
-    result.error = domain::AppError(category);
-    return result;
-}
-
-RepositoryResult<void> failureVoid(domain::ErrorCategory category)
-{
-    RepositoryResult<void> result;
-    result.error = domain::AppError(category);
-    return result;
-}
-
-domain::ErrorCategory queryFailure(const QSqlQuery &query)
-{
-    bool nativeCodeOk = false;
-    const int nativeCode = query.lastError().nativeErrorCode().toInt(&nativeCodeOk);
-    // SQLite's SQLITE_CONSTRAINT is 19; extended constraint result codes keep
-    // the low byte equal to that base code.
-    return nativeCodeOk && (nativeCode & 0xff) == 19
-        ? domain::ErrorCategory::Conflict : domain::ErrorCategory::Storage;
-}
-
+using repository_detail::failure;
+using repository_detail::failureVoid;
+using repository_detail::queryFailure;
 } // namespace
 
 CurrencyFavoritesRepository::CurrencyFavoritesRepository(QSqlDatabase &database)

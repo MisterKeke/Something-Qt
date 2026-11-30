@@ -1,0 +1,60 @@
+#pragma once
+
+#include "repository_types.h"
+
+#include <QSqlDatabase>
+#include <QSqlQuery>
+#include <QSqlError>
+
+namespace something::storage::repository_detail {
+
+class Transaction final {
+public:
+    explicit Transaction(QSqlDatabase &database)
+        : m_database(database), m_active(database.transaction())
+    {
+    }
+
+    ~Transaction()
+    {
+        if (m_active) m_database.rollback();
+    }
+
+    bool active() const { return m_active; }
+    bool commit()
+    {
+        if (!m_active) return false;
+        m_active = !m_database.commit();
+        return !m_active;
+    }
+
+private:
+    QSqlDatabase &m_database;
+    bool m_active{false};
+};
+
+template<typename T>
+RepositoryResult<T> failure(domain::ErrorCategory category)
+{
+    RepositoryResult<T> result;
+    result.error = domain::AppError(category);
+    return result;
+}
+
+inline RepositoryResult<void> failureVoid(domain::ErrorCategory category)
+{
+    RepositoryResult<void> result;
+    result.error = domain::AppError(category);
+    return result;
+}
+
+inline domain::ErrorCategory queryFailure(const QSqlQuery &query)
+{
+    bool nativeCodeOk = false;
+    const int nativeCode = query.lastError().nativeErrorCode().toInt(&nativeCodeOk);
+    // SQLite constraint result codes, including extended codes, share low byte 19.
+    return nativeCodeOk && (nativeCode & 0xff) == 19
+        ? domain::ErrorCategory::Conflict : domain::ErrorCategory::Storage;
+}
+
+} // namespace something::storage::repository_detail

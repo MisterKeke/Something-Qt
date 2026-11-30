@@ -179,7 +179,7 @@ class AutomationUsageControllerIntegrationTest final : public QObject {
 
 private slots:
     void scheduledStartupAndMissedSlotsAreNotReplayed();
-    void productionSchedulerClaimsAndExecutesOneAction();
+    void productionSchedulerSequencesActionsAndPersistsHistory();
     void taskCompletionWaitsForTheLatestRuleReload();
     void overdueScanFiltersDurableClaimsByRuleAndDueDate();
     void globalTaskRuleCanLaunchAFakeSavedApplication();
@@ -226,7 +226,7 @@ void AutomationUsageControllerIntegrationTest::scheduledStartupAndMissedSlotsAre
     QTRY_VERIFY_WITH_TIMEOUT(graph.isShutdownComplete(), 5000);
 }
 
-void AutomationUsageControllerIntegrationTest::productionSchedulerClaimsAndExecutesOneAction()
+void AutomationUsageControllerIntegrationTest::productionSchedulerSequencesActionsAndPersistsHistory()
 {
     QTemporaryDir temporary;
     QVERIFY(temporary.isValid());
@@ -234,8 +234,21 @@ void AutomationUsageControllerIntegrationTest::productionSchedulerClaimsAndExecu
     graph.start();
     QTRY_VERIFY_WITH_TIMEOUT(
         graph.lifecycle().state() == application::ApplicationLifecycle::State::Running, 5000);
-    QVERIFY(seedRule(graph, urlRule(QStringLiteral("schedule-rule"),
-        QStringLiteral("schedule.time_reached"), QStringLiteral("https://scheduled.example/"))));
+    auto rule = urlRule(QStringLiteral("schedule-rule"),
+        QStringLiteral("schedule.time_reached"), QStringLiteral("https://disabled.example/"));
+    rule.actions[0].enabled = false;
+    domain::AutomationAction delayedAction;
+    delayedAction.type = QStringLiteral("open_url");
+    delayedAction.url = QStringLiteral("https://scheduled.example/first");
+    delayedAction.delayMs = 25;
+    delayedAction.order = 1;
+    rule.actions.push_back(delayedAction);
+    domain::AutomationAction nextAction;
+    nextAction.type = QStringLiteral("open_url");
+    nextAction.url = QStringLiteral("https://scheduled.example/second");
+    nextAction.order = 2;
+    rule.actions.push_back(nextAction);
+    QVERIFY(seedRule(graph, rule));
 
     FixedClock clock;
     clock.now = QDateTime(QDate(2026, 6, 15), QTime(8, 59, 53, 123), QTimeZone::utc());
@@ -249,8 +262,26 @@ void AutomationUsageControllerIntegrationTest::productionSchedulerClaimsAndExecu
     clock.now = QDateTime(QDate(2026, 6, 15), QTime(9, 0, 41, 842), QTimeZone::utc());
     QVERIFY(QMetaObject::invokeMethod(&controller, "checkScheduledRules", Qt::DirectConnection));
     QTRY_COMPARE_WITH_TIMEOUT(execution.count(), 2, 5000);
-    QCOMPARE(opened, QStringList{QStringLiteral("https://scheduled.example/")});
+    QCOMPARE(opened, (QStringList{QStringLiteral("https://scheduled.example/first"),
+                                  QStringLiteral("https://scheduled.example/second")}));
     QCOMPARE(execution.constLast().at(1).toString(), QStringLiteral("succeeded"));
+
+    QVariantMap history;
+    QVERIFY(waitForStorage(graph, [](storage::StorageRepositories &repositories,
+        const std::function<bool()> &) {
+        const auto rows = repositories.automations.history(QStringLiteral("schedule-rule"),
+            QStringLiteral("succeeded"), QStringLiteral("schedule.time_reached"),
+            {}, {}, 10, 0);
+        if (!rows.succeeded()) return storage::StorageReply{{}, {}, rows.error};
+        storage::StorageReply reply;
+        reply.values.insert(QStringLiteral("rows"), rows.value);
+        return reply;
+    }, &history));
+    const QVariantList rows = history.value(QStringLiteral("rows")).toList();
+    QCOMPARE(rows.size(), 1);
+    const QVariantMap savedExecution = rows.constFirst().toMap();
+    QCOMPARE(savedExecution.value(QStringLiteral("actionsAttempted")).toInt(), 3);
+    QCOMPARE(savedExecution.value(QStringLiteral("actionsCompleted")).toInt(), 2);
 
     QSignalSpy prepared(&controller,
         &controllers::AutomationController::shutdownPreparationFinished);
